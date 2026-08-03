@@ -1,0 +1,25 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+
+# Local runtime data (рядом с EXE на ПК пользователя)
+config.json
+file_index.db
+file_index.db-*
+office_search.log
+*.log
+
+# Build artifacts
+build/
+dist/
+*.spec
+OfficeSearch.exe
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
