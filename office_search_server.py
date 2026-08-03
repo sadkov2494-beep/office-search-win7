@@ -50,7 +50,7 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.1.1"
+VERSION = "4.1.2"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -72,14 +72,15 @@ EXT_ALIASES = {
     'html': '.html', 'htm': '.htm', 'xml': '.xml',
 }
 NGRAM_N = 3
-# Жёсткие лимиты — иначе на больших Excel/PDF съедаются все 16 ГБ RAM
-NGRAM_MAX_CHARS = 40000
-CONTENT_MAX_CHARS = 250000
+# Лимиты под длинные OCR-PDF (350 стр.): текст в индекс полный,
+# n-граммы — выборка начало/середина/конец, чтобы не раздувать RAM
+NGRAM_MAX_CHARS = 120000
+CONTENT_MAX_CHARS = 1200000          # ~350 стр. OCR по ~3 тыс. символов
 MAX_FILE_BYTES = 40 * 1024 * 1024    # прочие форматы > 40 МБ: только имя
-MAX_PDF_BYTES = 120 * 1024 * 1024    # OCR-PDF часто 50–100 МБ — читаем текст постранично
-MAX_PDF_PAGES = 200
+MAX_PDF_BYTES = 150 * 1024 * 1024    # OCR-PDF 70–120+ МБ
+MAX_PDF_PAGES = 350
 MAX_XLS_ROWS = 5000
-COMMIT_EVERY = 10                   # запись на диск чаще (тяжёлые PDF)
+COMMIT_EVERY = 8                     # чаще flush на диск при тяжёлых PDF
 PROGRESS_EVERY_WALKED = 500
 
 # Служебные папки (не заходим, даже на диске C:\)
@@ -100,7 +101,8 @@ DEFAULT_CONFIG = {
     'reindex_token': '',
     'exclude': ['~$', '.tmp', '.temp'],
     'max_file_mb': 40,
-    'max_pdf_mb': 120,
+    'max_pdf_mb': 150,
+    'max_pdf_pages': 350,
     'skip_system_dirs': True,
 }
 
@@ -135,8 +137,9 @@ _suggest_lock = threading.Lock()
 _index_lock = threading.Lock()
 SKIP_SYSTEM_DIRS = True
 MAX_FILE_MB_CFG = 40
-MAX_PDF_MB_CFG = 120
-MAX_PDF_BYTES = 120 * 1024 * 1024
+MAX_PDF_MB_CFG = 150
+MAX_PDF_PAGES_CFG = 350
+MAX_PDF_BYTES = 150 * 1024 * 1024
 
 
 def log(msg):
@@ -233,7 +236,7 @@ def default_folders():
 def load_config():
     global CONFIG, FOLDERS_TO_INDEX, PORT, BIND_HOST, INDEX_TIME, REINDEX_TOKEN
     global EXCLUDE_PATTERNS, SKIP_SYSTEM_DIRS, MAX_FILE_MB_CFG, MAX_FILE_BYTES
-    global MAX_PDF_MB_CFG, MAX_PDF_BYTES
+    global MAX_PDF_MB_CFG, MAX_PDF_BYTES, MAX_PDF_PAGES, MAX_PDF_PAGES_CFG
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
         try:
@@ -261,9 +264,11 @@ def load_config():
     EXCLUDE_PATTERNS = list(cfg.get('exclude') or ['~$', '.tmp'])
     SKIP_SYSTEM_DIRS = bool(cfg.get('skip_system_dirs', True))
     MAX_FILE_MB_CFG = int(cfg.get('max_file_mb') or 40)
-    MAX_PDF_MB_CFG = int(cfg.get('max_pdf_mb') or 120)
+    MAX_PDF_MB_CFG = int(cfg.get('max_pdf_mb') or 150)
+    MAX_PDF_PAGES_CFG = int(cfg.get('max_pdf_pages') or 350)
     MAX_FILE_BYTES = MAX_FILE_MB_CFG * 1024 * 1024
     MAX_PDF_BYTES = MAX_PDF_MB_CFG * 1024 * 1024
+    MAX_PDF_PAGES = MAX_PDF_PAGES_CFG
 
 
 def save_config(cfg=None):
@@ -277,6 +282,7 @@ def save_config(cfg=None):
             'exclude': EXCLUDE_PATTERNS,
             'max_file_mb': MAX_FILE_MB_CFG,
             'max_pdf_mb': MAX_PDF_MB_CFG,
+            'max_pdf_pages': MAX_PDF_PAGES_CFG,
             'skip_system_dirs': SKIP_SYSTEM_DIRS,
         }
     with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
@@ -492,7 +498,7 @@ def extract_text_xlsx(filepath):
 
 
 def extract_text_pdf(filepath):
-    """Постранично: большие OCR-PDF (~70 МБ) не держат весь текст в RAM сверх лимита."""
+    """Постранично: большие OCR-PDF (~70 МБ, до 350 стр.) без выжирания RAM."""
     if not PyPDF2:
         return ""
     import gc
@@ -500,6 +506,19 @@ def extract_text_pdf(filepath):
     try:
         with open(filepath, 'rb') as f:
             reader = PyPDF2.PdfReader(f)
+            # PDF с паролем (пустой пароль у многих «защищённых» сканов)
+            if getattr(reader, 'is_encrypted', False):
+                try:
+                    ok = reader.decrypt('')
+                    if ok == 0:
+                        log("PDF защищён паролем, пропуск текста: %s" % filepath)
+                        extract_text_pdf._last_author = ''
+                        return ""
+                except Exception:
+                    log("PDF не удалось открыть (пароль/шифрование): %s" % filepath)
+                    extract_text_pdf._last_author = ''
+                    return ""
+
             author = ''
             try:
                 meta = reader.metadata
@@ -511,24 +530,33 @@ def extract_text_pdf(filepath):
 
             total_pages = len(reader.pages)
             n = min(total_pages, MAX_PDF_PAGES)
+            if total_pages > MAX_PDF_PAGES:
+                log("  PDF %s стр., берём первые %s: %s" % (
+                    total_pages, MAX_PDF_PAGES, os.path.basename(filepath)))
+
             parts = []
             chars = 0
+            empty_pages = 0
             for i in range(n):
                 try:
                     t = reader.pages[i].extract_text() or ''
                 except Exception:
                     t = ''
-                if t:
+                if t.strip():
                     parts.append(t)
                     chars += len(t)
+                else:
+                    empty_pages += 1
                 if chars >= CONTENT_MAX_CHARS:
+                    log("  PDF: лимит текста %s символов на стр. %s" % (
+                        CONTENT_MAX_CHARS, i + 1))
                     break
-                # лёгкий прогресс по толстым PDF
-                if i > 0 and i % 25 == 0:
+                if i > 0 and i % 50 == 0:
                     log("  PDF стр. %s/%s, текста ~%s символов..." % (i, n, chars))
 
             text = _limit_text(' '.join(parts))
-            # author возвращаем через временный атрибут — см. extract_text_and_meta
+            if n >= 5 and empty_pages >= int(n * 0.8) and chars < 100:
+                log("  PDF почти без текстового слоя (скан без OCR?): %s" % filepath)
             extract_text_pdf._last_author = author
             return text
     except Exception as e:
@@ -542,6 +570,38 @@ def extract_text_pdf(filepath):
 
 extract_text_pdf._last_author = ''
 
+
+def make_ngrams(text, n=NGRAM_N):
+    """N-граммы: для длинных текстов — начало + середина + конец."""
+    if not text:
+        return ""
+    text = text.lower()
+    if len(text) > NGRAM_MAX_CHARS:
+        chunk = max(1000, NGRAM_MAX_CHARS // 3)
+        mid = len(text) // 2
+        text = (
+            text[:chunk]
+            + ' '
+            + text[max(0, mid - chunk // 2): mid + chunk // 2]
+            + ' '
+            + text[-chunk:]
+        )
+    grams = []
+    count = 0
+    max_grams = 100000
+    for word in re.findall(r'[a-zа-яё0-9]+', text, flags=re.IGNORECASE):
+        word = word.lower()
+        if len(word) < n:
+            if len(word) >= 2:
+                grams.append(word)
+                count += 1
+            continue
+        for i in range(0, len(word) - n + 1):
+            grams.append(word[i:i + n])
+            count += 1
+            if count >= max_grams:
+                return ' '.join(grams)
+    return ' '.join(grams)
 
 def extract_text_docx(filepath):
     if not Document:
@@ -702,28 +762,6 @@ def extract_text(filepath):
     return ""
 
 
-def make_ngrams(text, n=NGRAM_N):
-    if not text:
-        return ""
-    text = text[:NGRAM_MAX_CHARS].lower()
-    grams = []
-    count = 0
-    max_grams = 80000
-    for word in re.findall(r'[a-zа-яё0-9]+', text, flags=re.IGNORECASE):
-        word = word.lower()
-        if len(word) < n:
-            if len(word) >= 2:
-                grams.append(word)
-                count += 1
-            continue
-        for i in range(0, len(word) - n + 1):
-            grams.append(word[i:i + n])
-            count += 1
-            if count >= max_grams:
-                return ' '.join(grams)
-    return ' '.join(grams)
-
-
 def schema_ok(cursor):
     try:
         cursor.execute(
@@ -824,8 +862,8 @@ def update_index(full_rebuild=False):
         log("ИНДЕКСАЦИЯ v%s | full=%s" % (VERSION, full_rebuild))
         log("База сохраняется сюда: %s" % DB_PATH)
         log("Рекурсивный обход: ДА (os.walk по всем подпапкам)")
-        log("Лимит файла: %s МБ | PDF до %s МБ | контент до %s символов" % (
-            MAX_FILE_MB_CFG, MAX_PDF_MB_CFG, CONTENT_MAX_CHARS))
+        log("Лимит файла: %s МБ | PDF до %s МБ / %s стр. | контент до %s символов" % (
+            MAX_FILE_MB_CFG, MAX_PDF_MB_CFG, MAX_PDF_PAGES, CONTENT_MAX_CHARS))
         log("Форматы: %s" % ', '.join(sorted(INDEXED_EXTS)))
         log("=" * 60)
 
