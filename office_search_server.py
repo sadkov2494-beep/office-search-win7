@@ -50,7 +50,7 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.1.2"
+VERSION = "4.2.0"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -1249,126 +1249,230 @@ HTML_TEMPLATE = r"""
 <title>Офисный поисковик</title>
 <style>
 :root {
-  --bg:#f5f7fa; --card:#fff; --text:#1a1a2e; --muted:#666; --hint:#999;
-  --border:#e0e0e0; --accent:#4a6cf7; --accent2:#3a56d4; --path:#00a86b;
-  --snippet:#555; --badge:#eef1ff; --badgefg:#4a6cf7; --hl:#ffeb3b;
-  --shadow:rgba(0,0,0,.08); --btn:#fafafa; --toast:#1a1a2e; --hover:#f0f3ff; --err:#d32f2f;
+  --bg:#eef2f7; --card:#ffffff; --text:#152033; --muted:#5a6578; --hint:#8a93a6;
+  --border:#d8dee8; --accent:#2f6fed; --accent2:#1f54c9; --path:#0f9d6e;
+  --snippet:#445066; --badge:#e8f0ff; --badgefg:#2f6fed; --hl:#ffe566;
+  --shadow:rgba(21,32,51,.08); --btn:#f4f6fa; --toast:#152033; --hover:#eef4ff;
+  --err:#c62828; --ok:#1b7f4e; --panel:#f7f9fc; --chip:#fff; --chipb:#cfd7e6;
 }
 [data-theme="dark"] {
-  --bg:#12141c; --card:#1c2030; --text:#e8eaef; --muted:#a0a6b5; --hint:#7a8194;
-  --border:#2e3548; --accent:#6b8cff; --accent2:#8aa4ff; --path:#3dd68c;
-  --snippet:#c0c5d0; --badge:#2a3350; --badgefg:#9bb0ff; --hl:#c9a227;
-  --shadow:rgba(0,0,0,.35); --btn:#252a3a; --toast:#0d0f14; --hover:#252b40; --err:#ff6b6b;
+  --bg:#0f1219; --card:#1a2030; --text:#e9eef8; --muted:#9aa6bc; --hint:#7a869c;
+  --border:#2c3548; --accent:#6b93ff; --accent2:#8aadff; --path:#3dd68c;
+  --snippet:#c2cbd9; --badge:#243152; --badgefg:#9bb6ff; --hl:#d4a017;
+  --shadow:rgba(0,0,0,.4); --btn:#242b3c; --toast:#07090e; --hover:#243049;
+  --err:#ff6b6b; --ok:#3dd68c; --panel:#141a27; --chip:#1e2638; --chipb:#3a455c;
 }
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);padding:28px 16px;min-height:100vh}
-.container{max-width:920px;margin:0 auto}
-.topbar{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px;flex-wrap:wrap}
-h1{font-size:26px}
-.top-actions button{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:8px;padding:7px 11px;cursor:pointer;font-size:13px;margin-left:6px;margin-bottom:6px}
-.top-actions button:hover{border-color:var(--accent);color:var(--accent)}
-.subtitle{color:var(--muted);font-size:13px;margin-bottom:18px}
-.search-wrap{position:relative;margin-bottom:8px}
-.search-box{background:var(--card);border-radius:12px;padding:14px;box-shadow:0 4px 12px var(--shadow);display:flex;flex-wrap:wrap}
-.search-box input{flex:1;padding:12px 14px;font-size:16px;border:2px solid var(--border);border-radius:8px;outline:none;min-width:160px;background:var(--bg);color:var(--text);margin-right:10px;margin-bottom:8px}
-.search-box input:focus{border-color:var(--accent)}
-.search-box button.primary{padding:12px 24px;font-size:16px;background:var(--accent);color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600;margin-bottom:8px}
-.search-box button.primary:hover{background:var(--accent2)}
-.suggest{display:none;position:absolute;left:14px;right:14px;top:100%;background:var(--card);border:1px solid var(--border);border-radius:0 0 10px 10px;box-shadow:0 8px 20px var(--shadow);z-index:50;max-height:220px;overflow-y:auto}
+body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;
+  background-image:radial-gradient(ellipse at top, rgba(47,111,237,.08), transparent 55%)}
+.wrap{max-width:980px;margin:0 auto;padding:24px 16px 48px}
+.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.brand h1{font-size:28px;letter-spacing:-.02em;line-height:1.2}
+.brand .tag{display:inline-block;margin-top:6px;font-size:12px;color:var(--accent);background:var(--badge);padding:3px 10px;border-radius:999px;font-weight:600}
+.top-actions{display:flex;flex-wrap:wrap}
+.top-actions button,.ghost{border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:10px;padding:8px 12px;cursor:pointer;font-size:13px;margin:0 0 6px 6px}
+.top-actions button:hover,.ghost:hover{border-color:var(--accent);color:var(--accent)}
+.subtitle{color:var(--muted);font-size:14px;margin:10px 0 18px;line-height:1.45;max-width:640px}
+.search-card{background:var(--card);border-radius:16px;padding:16px;box-shadow:0 8px 28px var(--shadow);border:1px solid var(--border);margin-bottom:14px}
+.search-wrap{position:relative}
+.search-row{display:flex;flex-wrap:wrap;gap:10px}
+.search-row input{flex:1;min-width:200px;padding:14px 16px;font-size:17px;border:2px solid var(--border);border-radius:12px;outline:none;background:var(--panel);color:var(--text)}
+.search-row input:focus{border-color:var(--accent);background:var(--card)}
+.search-row .primary{padding:14px 26px;font-size:16px;background:var(--accent);color:#fff;border:none;border-radius:12px;cursor:pointer;font-weight:700}
+.search-row .primary:hover{background:var(--accent2)}
+.suggest{display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 28px var(--shadow);z-index:50;max-height:240px;overflow-y:auto}
 .suggest.open{display:block}
-.suggest div{padding:9px 12px;cursor:pointer;font-size:14px;border-top:1px solid var(--border)}
+.suggest div{padding:10px 14px;cursor:pointer;font-size:14px;border-top:1px solid var(--border)}
+.suggest div:first-child{border-top:none}
 .suggest div:hover,.suggest div.active{background:var(--hover);color:var(--accent)}
-.hint{font-size:12px;color:var(--hint);margin:10px 0 16px;line-height:1.7}
-.hint kbd{background:var(--card);padding:1px 6px;border-radius:4px;border:1px solid var(--border);white-space:nowrap}
-.stats{color:var(--hint);font-size:13px;margin-bottom:12px}
-.result-item{background:var(--card);border-radius:10px;padding:14px 16px;margin-bottom:10px;box-shadow:0 2px 6px var(--shadow)}
-.filename{font-size:16px;font-weight:600;color:var(--text);text-decoration:none;cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.chip{border:1px solid var(--chipb);background:var(--chip);color:var(--muted);border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer;line-height:1.2}
+.chip:hover{border-color:var(--accent);color:var(--accent);background:var(--badge)}
+.chip b{color:var(--text);font-weight:600}
+.help-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:14px 0 18px}
+.help-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:0 2px 8px var(--shadow)}
+.help-card h3{font-size:13px;margin-bottom:6px;color:var(--text)}
+.help-card p{font-size:12px;color:var(--muted);line-height:1.55}
+.help-card kbd{display:inline-block;background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:1px 6px;font-size:11px;margin:1px 2px;white-space:nowrap}
+.status-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:13px;color:var(--hint);margin-bottom:12px;min-height:20px}
+.pill{background:var(--badge);color:var(--badgefg);padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.stats{color:var(--hint);font-size:13px;margin-bottom:10px}
+.result-item{background:var(--card);border-radius:12px;padding:14px 16px;margin-bottom:10px;border:1px solid var(--border);box-shadow:0 2px 8px var(--shadow)}
+.filename{font-size:16px;font-weight:650;color:var(--text);text-decoration:none;cursor:pointer}
 .filename:hover{color:var(--accent);text-decoration:underline}
-.meta{font-size:12px;color:var(--hint);margin:6px 0 4px}
+.meta{font-size:12px;color:var(--hint);margin:7px 0 4px}
 .meta span{margin-right:12px;display:inline-block;margin-bottom:3px}
-.ext-badge{background:var(--badge);color:var(--badgefg);padding:1px 7px;border-radius:4px;font-weight:600;text-transform:uppercase}
+.ext-badge{background:var(--badge);color:var(--badgefg);padding:1px 8px;border-radius:4px;font-weight:700;text-transform:uppercase}
 .path{font-size:12px;color:var(--path);margin-bottom:6px;word-break:break-all}
 .snippet{font-size:13px;color:var(--snippet);line-height:1.5}
 .snippet b{background:var(--hl);color:#111;padding:0 2px;border-radius:2px}
-.actions button{font-size:12px;padding:5px 10px;border:1px solid var(--border);background:var(--btn);border-radius:6px;cursor:pointer;color:var(--text);margin:8px 6px 0 0}
+.actions button{font-size:12px;padding:6px 11px;border:1px solid var(--border);background:var(--btn);border-radius:8px;cursor:pointer;color:var(--text);margin:8px 6px 0 0}
 .actions button:hover{border-color:var(--accent);color:var(--accent)}
-.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--toast);color:#fff;padding:10px 16px;border-radius:8px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:200}
+.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--toast);color:#fff;padding:11px 18px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:200;max-width:90%}
 .toast.show{opacity:1}
-.empty,.loading{text-align:center;color:var(--hint);padding:40px 16px;font-size:16px}
-.error{text-align:center;color:var(--err);padding:36px 16px}
-.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:150;padding:20px;overflow:auto}
+.empty,.loading{text-align:center;color:var(--hint);padding:36px 16px;font-size:15px;background:var(--card);border:1px dashed var(--border);border-radius:12px}
+.error{text-align:center;color:var(--err);padding:36px 16px;background:var(--card);border-radius:12px}
+.welcome li{margin:6px 0 6px 18px;text-align:left;color:var(--muted);font-size:13px;line-height:1.45}
+.welcome .title{font-size:16px;color:var(--text);margin-bottom:10px;font-weight:650}
+.modal-bg{display:none;position:fixed;inset:0;background:rgba(10,14,24,.5);z-index:150;padding:16px;overflow:auto}
 .modal-bg.open{display:block}
-.modal{background:var(--card);max-width:640px;margin:40px auto;border-radius:12px;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.25)}
-.modal h2{font-size:18px;margin-bottom:12px}
-.modal label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-.modal input,.modal textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:14px;font-family:inherit}
-.modal textarea{min-height:90px;resize:vertical}
+.modal{background:var(--card);max-width:720px;margin:28px auto;border-radius:16px;padding:22px;box-shadow:0 16px 48px rgba(0,0,0,.28);border:1px solid var(--border)}
+.modal h2{font-size:20px;margin-bottom:6px}
+.modal .lead{font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.45}
+.modal label{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}
+.modal input,.modal textarea{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel);color:var(--text);font-size:14px;font-family:inherit}
+.modal textarea{min-height:100px;resize:vertical}
 .modal .row{display:flex;gap:10px;flex-wrap:wrap}
-.modal .row > div{flex:1;min-width:140px}
-.modal .btns{margin-top:16px;text-align:right}
-.modal .btns button{padding:8px 14px;border-radius:8px;border:1px solid var(--border);background:var(--btn);color:var(--text);cursor:pointer;margin-left:8px}
-.modal .btns button.save{background:var(--accent);color:#fff;border:none}
-.modal .note{font-size:12px;color:var(--hint);margin-top:8px;line-height:1.5}
-.status-line{font-size:12px;color:var(--hint);margin-top:8px}
-@media(max-width:600px){.search-box input{margin-right:0;width:100%}.search-box button.primary{width:100%}h1{font-size:22px}}
+.modal .row > div{flex:1;min-width:150px}
+.modal .btns{margin-top:18px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.modal .btns button{padding:9px 14px;border-radius:10px;border:1px solid var(--border);background:var(--btn);color:var(--text);cursor:pointer}
+.modal .btns button.save{background:var(--accent);color:#fff;border:none;font-weight:650}
+.modal .note{font-size:12px;color:var(--hint);margin-top:10px;line-height:1.55;background:var(--panel);border-radius:10px;padding:10px 12px;border:1px solid var(--border)}
+.status-line{font-size:12px;color:var(--hint);margin-top:10px}
+.footer{margin-top:28px;font-size:12px;color:var(--hint);text-align:center;line-height:1.5}
+@media(max-width:600px){.search-row .primary{width:100%}.brand h1{font-size:22px}.top-actions button{margin-left:0;margin-right:6px}}
 </style>
 </head>
 <body>
-<div class="container">
+<div class="wrap">
   <div class="topbar">
-    <h1>Поиск по документам</h1>
+    <div class="brand">
+      <h1>Офисный поисковик</h1>
+      <span class="tag">v4.2.0 · офлайн · Windows 7+</span>
+    </div>
     <div class="top-actions">
+      <button type="button" onclick="openHelp()">Справка</button>
       <button type="button" id="themeBtn" onclick="toggleTheme()">Тёмная тема</button>
       <button type="button" onclick="openSettings()">Настройки</button>
     </div>
   </div>
-  <div class="subtitle">Word · Excel · PDF · TXT &nbsp;|&nbsp; середина слова · автор · даты · автозапуск</div>
+  <p class="subtitle">Ищет по Word, Excel, PDF (в т.ч. OCR до 350 стр.), TXT и другим документам на этом компьютере. Интернет не нужен.</p>
 
-  <div class="search-wrap">
-    <div class="search-box">
-      <input type="text" id="query" placeholder="Слово, часть слова, автор:, тип, дата..." autocomplete="off" autofocus>
-      <button type="button" class="primary" onclick="doSearch(true)">Найти</button>
+  <div class="search-card">
+    <div class="search-wrap">
+      <div class="search-row">
+        <input type="text" id="query" placeholder="Введите слово, часть слова или оператор…" autocomplete="off" autofocus>
+        <button type="button" class="primary" onclick="doSearch(true)">Найти</button>
+      </div>
+      <div id="suggest" class="suggest"></div>
     </div>
-    <div id="suggest" class="suggest"></div>
+    <div class="chips" id="chips">
+      <button type="button" class="chip" data-q="догов"><b>догов</b> — начало слова</button>
+      <button type="button" class="chip" data-q="вир"><b>вир</b> — внутри слова</button>
+      <button type="button" class="chip" data-q="тип:pdf">только <b>PDF</b></button>
+      <button type="button" class="chip" data-q="xlsx">только <b>Excel</b></button>
+      <button type="button" class="chip" data-q="автор:">автор:</button>
+      <button type="button" class="chip" data-q="изменен:вчера">изменён:вчера</button>
+      <button type="button" class="chip" data-q="создан:2026">создан:2026</button>
+      <button type="button" class="chip" data-q='"точная фраза"'>"точная фраза"</button>
+    </div>
   </div>
-  <div class="hint">
-    <kbd>вир</kbd> внутри слова &nbsp;·&nbsp;
-    <kbd>автор:Иванов</kbd> &nbsp;·&nbsp;
-    <kbd>тип:pdf</kbd> / <kbd>xlsx</kbd> &nbsp;·&nbsp;
-    <kbd>изменен:вчера</kbd> · <kbd>создан:2026</kbd> &nbsp;·&nbsp;
-    <kbd>"точная фраза"</kbd>
+
+  <div class="help-grid">
+    <div class="help-card">
+      <h3>Как искать</h3>
+      <p><kbd>догов</kbd> найдёт договор, договоры.<br>
+      <kbd>вир</kbd> найдёт и внутри слова (коронавирус).<br>
+      <kbd>"акт сверки"</kbd> — точная фраза.</p>
+    </div>
+    <div class="help-card">
+      <h3>Фильтры</h3>
+      <p><kbd>тип:pdf</kbd> или просто <kbd>xlsx</kbd><br>
+      <kbd>автор:Иванов</kbd><br>
+      <kbd>изменен:неделя</kbd> · <kbd>создан:2024-08</kbd></p>
+    </div>
+    <div class="help-card">
+      <h3>Первый запуск</h3>
+      <p>1. Откройте <b>Настройки</b><br>
+      2. Укажите папки с документами<br>
+      3. Нажмите <b>Полная переиндексация</b><br>
+      Следите за консолью / <kbd>office_search.log</kbd></p>
+    </div>
+    <div class="help-card">
+      <h3>Где база</h3>
+      <p>Рядом с программой:<br>
+      <kbd>file_index.db</kbd> — индекс<br>
+      <kbd>config.json</kbd> — настройки<br>
+      Большие OCR-PDF до 150 МБ / 350 стр.</p>
+    </div>
+  </div>
+
+  <div class="status-bar" id="statusBar">
+    <span class="pill" id="idxPill">индекс…</span>
+    <span id="idxInfo">загрузка статуса</span>
   </div>
   <div id="stats" class="stats"></div>
-  <div id="results"></div>
+  <div id="results">
+    <div class="empty welcome">
+      <div class="title">Готов к поиску</div>
+      <ul>
+        <li>Введите от 2 символов — поиск начнётся сам</li>
+        <li>Нажмите подсказку-чип выше, чтобы подставить пример</li>
+        <li>Если результатов нет — сначала проиндексируйте папки в Настройках</li>
+        <li>«Копировать путь» и «В проводнике» — под результатами</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="footer">Chrome или Firefox · IE не поддерживается · автозапуск в Настройках</div>
+</div>
+
+<div id="helpBg" class="modal-bg">
+  <div class="modal">
+    <h2>Справка по запросам</h2>
+    <p class="lead">Операторы можно комбинировать в одной строке.</p>
+    <div class="note">
+      <b>Текст:</b> договор &nbsp;|&nbsp; догов* (автоматически) &nbsp;|&nbsp; вир (середина слова)<br><br>
+      <b>Тип:</b> тип:pdf · тип:docx · xlsx · word · excel<br><br>
+      <b>Автор:</b> автор:Петров<br><br>
+      <b>Даты:</b> изменен:сегодня | вчера | неделя | месяц | год | 2026 | 2026-08 | 2026-08-01<br>
+      то же для создан:<br><br>
+      <b>Пример:</b> акт тип:pdf изменен:2025 автор:Иванов
+    </div>
+    <div class="btns"><button type="button" class="save" onclick="closeHelp()">Понятно</button></div>
+  </div>
 </div>
 
 <div id="settingsBg" class="modal-bg">
   <div class="modal">
     <h2>Настройки</h2>
+    <p class="lead">Папки сканируются рекурсивно. Служебные каталоги Windows пропускаются.</p>
     <label>Папки для индексации (по одной на строку)</label>
-    <textarea id="cfgFolders"></textarea>
+    <textarea id="cfgFolders" placeholder="D:\Документы&#10;\\\\SERVER\\Общая"></textarea>
     <div class="row">
       <div>
         <label>Порт</label>
         <input id="cfgPort" type="number" min="1" max="65535">
       </div>
       <div>
-        <label>Время ночной индексации (ЧЧ:ММ)</label>
-        <input id="cfgIndexTime" type="text">
+        <label>Ночная индексация (ЧЧ:ММ)</label>
+        <input id="cfgIndexTime" type="text" placeholder="03:00">
       </div>
     </div>
     <div class="row">
       <div>
-        <label>Слушать (0.0.0.0 = вся сеть, 127.0.0.1 = только этот ПК)</label>
+        <label>Адрес (0.0.0.0 = сеть, 127.0.0.1 = только этот ПК)</label>
         <input id="cfgBind" type="text">
       </div>
       <div>
-        <label>Токен для /reindex (пусто = только localhost)</label>
+        <label>Токен /reindex (пусто = только localhost)</label>
         <input id="cfgToken" type="text">
       </div>
     </div>
+    <div class="row">
+      <div>
+        <label>Макс. размер PDF, МБ</label>
+        <input id="cfgPdfMb" type="number" min="10" max="500">
+      </div>
+      <div>
+        <label>Макс. страниц PDF</label>
+        <input id="cfgPdfPages" type="number" min="10" max="2000">
+      </div>
+    </div>
     <div class="status-line" id="cfgStatus"></div>
-    <div class="note">После смены порта или адреса нужен перезапуск программы. Автозапуск: задание планировщика Windows при входе в систему.</div>
+    <div class="note">«Обновить индекс» — только новые/изменённые файлы.<br>
+    «Полная переиндексация» — пересобрать всё (нужно после смены лимитов PDF).<br>
+    После смены порта/адреса перезапустите программу.</div>
     <div class="btns">
       <button type="button" onclick="doReindex(false)">Обновить индекс</button>
       <button type="button" onclick="doReindex(true)">Полная переиндексация</button>
@@ -1390,7 +1494,7 @@ h1{font-size:26px}
   var suggestEl=document.getElementById('suggest');
   var themeBtn=document.getElementById('themeBtn');
   var autoEnabled=false;
-  var toastTimer=null,searchTimer=null,suggestTimer=null;
+  var toastTimer=null,searchTimer=null,suggestTimer=null,statusTimer=null;
   var suggestItems=[],suggestIndex=-1,lastQuery='',searchSeq=0;
 
   function applyTheme(theme){
@@ -1407,21 +1511,17 @@ h1{font-size:26px}
   function showToast(msg){
     toastEl.textContent=msg; toastEl.className='toast show';
     clearTimeout(toastTimer);
-    toastTimer=setTimeout(function(){toastEl.className='toast';},1800);
+    toastTimer=setTimeout(function(){toastEl.className='toast';},2200);
   }
   function escapeHtml(t){
     var d=document.createElement('div');
     d.appendChild(document.createTextNode(t==null?'':String(t)));
     return d.innerHTML;
   }
-  /* Для data-атрибутов: пути Windows с \\ и " не ломают HTML/JS */
   function escapeAttr(t){
     return String(t==null?'':t)
-      .replace(/&/g,'&amp;')
-      .replace(/"/g,'&quot;')
-      .replace(/'/g,'&#39;')
-      .replace(/</g,'&lt;')
-      .replace(/>/g,'&gt;');
+      .replace(/&/g,'&amp;').replace(/"/g,'&quot;')
+      .replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   }
   function httpGet(url,ok,err){
     if(window.fetch){
@@ -1497,6 +1597,21 @@ h1{font-size:26px}
     httpGet('/suggest?q='+encodeURIComponent(q),function(d){renderSuggest(d.suggestions||[]);},function(){hideSuggest();});
   }
 
+  var chips=document.getElementById('chips');
+  if(chips){
+    chips.onclick=function(e){
+      e=e||window.event; var t=e.target||e.srcElement;
+      while(t&&t!==chips&&!(t.getAttribute&&t.getAttribute('data-q'))) t=t.parentNode;
+      if(!t||!t.getAttribute) return;
+      var q=t.getAttribute('data-q');
+      if(!q) return;
+      queryInput.value=q;
+      queryInput.focus();
+      if(q==='автор:'){ hideSuggest(); return; }
+      doSearch(true);
+    };
+  }
+
   function doSearch(immediate){
     var query=queryInput.value.trim();
     if(query.length<2){
@@ -1506,11 +1621,14 @@ h1{font-size:26px}
     if(!immediate&&query===lastQuery)return;
     lastQuery=query; hideSuggest();
     var seq=++searchSeq;
-    resultsDiv.innerHTML='<div class="loading">Поиск...</div>'; statsDiv.textContent='';
+    resultsDiv.innerHTML='<div class="loading">Поиск…</div>'; statsDiv.textContent='';
     httpGet('/search?q='+encodeURIComponent(query),function(data){
       if(seq!==searchSeq)return;
       if(data.error){resultsDiv.innerHTML='<div class="error">'+escapeHtml(data.error)+'</div>';return;}
-      if(!data.total){resultsDiv.innerHTML='<div class="empty">Ничего не найдено</div>';statsDiv.textContent='';return;}
+      if(!data.total){
+        resultsDiv.innerHTML='<div class="empty">Ничего не найдено<br><span style="font-size:13px">Проверьте индекс в Настройках или уберите фильтры</span></div>';
+        statsDiv.textContent='';return;
+      }
       var bits=[];
       if(data.filters){
         if(data.filters.ext)bits.push('тип '+data.filters.ext);
@@ -1594,6 +1712,26 @@ h1{font-size:26px}
     else openInExplorer(path);
   };
 
+  function refreshStatus(){
+    httpGet('/status',function(d){
+      var pill=document.getElementById('idxPill');
+      var info=document.getElementById('idxInfo');
+      var st=d.index||{};
+      if(st.running){
+        pill.textContent='индексация…';
+        info.textContent='просмотрено '+(st.walked||0)+' · +'+(st.added||0)+' · БД '+(st.db_mb||d.db_size_mb||0)+' МБ · '+(st.current||'');
+      } else {
+        pill.textContent='готово';
+        info.textContent='в индексе: '+(d.files_count||0)+' файлов'+(d.db_size_mb!=null?' · БД '+d.db_size_mb+' МБ':'')+' · порт '+d.port;
+      }
+    },function(){});
+  }
+  refreshStatus();
+  statusTimer=setInterval(refreshStatus,4000);
+
+  window.openHelp=function(){document.getElementById('helpBg').className='modal-bg open';};
+  window.closeHelp=function(){document.getElementById('helpBg').className='modal-bg';};
+
   window.openSettings=function(){
     httpGet('/api/config',function(d){
       document.getElementById('cfgFolders').value=(d.folders||[]).join('\n');
@@ -1601,12 +1739,14 @@ h1{font-size:26px}
       document.getElementById('cfgBind').value=d.bind||'0.0.0.0';
       document.getElementById('cfgIndexTime').value=d.index_time||'03:00';
       document.getElementById('cfgToken').value=d.reindex_token||'';
+      document.getElementById('cfgPdfMb').value=(d.max_pdf_mb!=null?d.max_pdf_mb:150);
+      document.getElementById('cfgPdfPages').value=(d.max_pdf_pages!=null?d.max_pdf_pages:350);
       autoEnabled=!!d.autostart;
       document.getElementById('autoBtn').textContent=autoEnabled?'Отключить автозапуск':'Включить автозапуск';
       var st=d.index||{};
       document.getElementById('cfgStatus').textContent=
         'Файлов в индексе: '+(d.files_count||0)+
-        (st.running?' · идёт индексация...':'')+
+        (st.running?' · идёт индексация…':'')+
         (d.db_size_mb!=null?' · БД '+d.db_size_mb+' МБ':'');
       document.getElementById('settingsBg').className='modal-bg open';
     },function(e){showToast(e.message||'Ошибка');});
@@ -1621,18 +1761,21 @@ h1{font-size:26px}
       port:parseInt(document.getElementById('cfgPort').value,10)||7777,
       bind:document.getElementById('cfgBind').value||'0.0.0.0',
       index_time:document.getElementById('cfgIndexTime').value||'03:00',
-      reindex_token:document.getElementById('cfgToken').value||''
+      reindex_token:document.getElementById('cfgToken').value||'',
+      max_pdf_mb:parseInt(document.getElementById('cfgPdfMb').value,10)||150,
+      max_pdf_pages:parseInt(document.getElementById('cfgPdfPages').value,10)||350
     };
     httpJson('POST','/api/config',body,function(d){
       showToast(d.message||'Сохранено');
       if(d.need_restart) showToast('Сохранено. Перезапустите программу');
+      refreshStatus();
     },function(e){showToast(e.message||'Ошибка');});
   };
   window.doReindex=function(full){
-    showToast(full?'Полная переиндексация...':'Обновление индекса...');
+    showToast(full?'Полная переиндексация…':'Обновление индекса…');
     httpGet('/reindex?full='+(full?'1':'0'),function(d){
-      showToast(d.message||'Готово');
-      openSettings();
+      showToast(d.message||'Запущено');
+      refreshStatus();
     },function(e){showToast(e.message||'Ошибка');});
   };
   window.toggleAutostart=function(){
@@ -1662,6 +1805,7 @@ def favicon():
 @app.route('/api/config', methods=['GET', 'POST'])
 def api_config():
     global FOLDERS_TO_INDEX, PORT, BIND_HOST, INDEX_TIME, REINDEX_TOKEN, EXCLUDE_PATTERNS, CONFIG
+    global MAX_PDF_MB_CFG, MAX_PDF_PAGES_CFG, MAX_PDF_BYTES, MAX_PDF_PAGES
 
     if request.method == 'GET':
         files_count = 0
@@ -1683,6 +1827,8 @@ def api_config():
             'index_time': INDEX_TIME,
             'reindex_token': REINDEX_TOKEN,
             'exclude': EXCLUDE_PATTERNS,
+            'max_pdf_mb': MAX_PDF_MB_CFG,
+            'max_pdf_pages': MAX_PDF_PAGES_CFG,
             'autostart': autostart_status(),
             'files_count': files_count,
             'db_size_mb': db_size,
@@ -1709,6 +1855,12 @@ def api_config():
         REINDEX_TOKEN = str(data.get('reindex_token') or '')
     if isinstance(data.get('exclude'), list):
         EXCLUDE_PATTERNS = [str(x) for x in data['exclude']]
+    if 'max_pdf_mb' in data:
+        MAX_PDF_MB_CFG = int(data.get('max_pdf_mb') or 150)
+        MAX_PDF_BYTES = MAX_PDF_MB_CFG * 1024 * 1024
+    if 'max_pdf_pages' in data:
+        MAX_PDF_PAGES_CFG = int(data.get('max_pdf_pages') or 350)
+        MAX_PDF_PAGES = MAX_PDF_PAGES_CFG
 
     save_config()
     need_restart = (PORT != old_port) or (BIND_HOST != old_bind)

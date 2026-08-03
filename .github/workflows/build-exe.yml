@@ -1,0 +1,57 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.8
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build one-file EXE
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --console --name OfficeSearch --paths . --hidden-import=docx --hidden-import=openpyxl --hidden-import=PyPDF2 --hidden-import=schedule --hidden-import=flask --hidden-import=xlrd --hidden-import=olefile --collect-submodules=docx --collect-submodules=openpyxl --collect-submodules=xlrd office_search_server.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfficeSearch-exe
+          path: dist/OfficeSearch.exe
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OfficeSearch.exe
+          body: |
+            ## Офисный поисковик
+
+            Скачайте **OfficeSearch.exe**, скопируйте на ПК (Windows 7+ x64), запустите.
+            Браузер: http://127.0.0.1:7777
+
+            - PDF OCR до 350 стр. / 150 МБ
+            - Поиск по середине слова, автор, даты, тип файла
+            - Офлайн, интернет не нужен
+
+            После первого запуска: Настройки → папки → Полная переиндексация
+          draft: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
