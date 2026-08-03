@@ -50,7 +50,7 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.1"
+VERSION = "4.1.1"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -74,12 +74,13 @@ EXT_ALIASES = {
 NGRAM_N = 3
 # Жёсткие лимиты — иначе на больших Excel/PDF съедаются все 16 ГБ RAM
 NGRAM_MAX_CHARS = 40000
-CONTENT_MAX_CHARS = 200000
-MAX_FILE_BYTES = 25 * 1024 * 1024   # файлы > 25 МБ: только имя, без полного текста
-MAX_PDF_PAGES = 80
+CONTENT_MAX_CHARS = 250000
+MAX_FILE_BYTES = 40 * 1024 * 1024    # прочие форматы > 40 МБ: только имя
+MAX_PDF_BYTES = 120 * 1024 * 1024    # OCR-PDF часто 50–100 МБ — читаем текст постранично
+MAX_PDF_PAGES = 200
 MAX_XLS_ROWS = 5000
-COMMIT_EVERY = 15                   # запись на диск каждые N файлов
-PROGRESS_EVERY_WALKED = 500         # лог при обходе «чужих» файлов
+COMMIT_EVERY = 10                   # запись на диск чаще (тяжёлые PDF)
+PROGRESS_EVERY_WALKED = 500
 
 # Служебные папки (не заходим, даже на диске C:\)
 SKIP_DIR_NAMES = {
@@ -98,7 +99,8 @@ DEFAULT_CONFIG = {
     'index_time': '03:00',
     'reindex_token': '',
     'exclude': ['~$', '.tmp', '.temp'],
-    'max_file_mb': 25,
+    'max_file_mb': 40,
+    'max_pdf_mb': 120,
     'skip_system_dirs': True,
 }
 
@@ -132,7 +134,9 @@ _suggest_words = []
 _suggest_lock = threading.Lock()
 _index_lock = threading.Lock()
 SKIP_SYSTEM_DIRS = True
-MAX_FILE_MB_CFG = 25
+MAX_FILE_MB_CFG = 40
+MAX_PDF_MB_CFG = 120
+MAX_PDF_BYTES = 120 * 1024 * 1024
 
 
 def log(msg):
@@ -229,6 +233,7 @@ def default_folders():
 def load_config():
     global CONFIG, FOLDERS_TO_INDEX, PORT, BIND_HOST, INDEX_TIME, REINDEX_TOKEN
     global EXCLUDE_PATTERNS, SKIP_SYSTEM_DIRS, MAX_FILE_MB_CFG, MAX_FILE_BYTES
+    global MAX_PDF_MB_CFG, MAX_PDF_BYTES
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
         try:
@@ -255,8 +260,10 @@ def load_config():
     REINDEX_TOKEN = str(cfg.get('reindex_token') or '')
     EXCLUDE_PATTERNS = list(cfg.get('exclude') or ['~$', '.tmp'])
     SKIP_SYSTEM_DIRS = bool(cfg.get('skip_system_dirs', True))
-    MAX_FILE_MB_CFG = int(cfg.get('max_file_mb') or 25)
+    MAX_FILE_MB_CFG = int(cfg.get('max_file_mb') or 40)
+    MAX_PDF_MB_CFG = int(cfg.get('max_pdf_mb') or 120)
     MAX_FILE_BYTES = MAX_FILE_MB_CFG * 1024 * 1024
+    MAX_PDF_BYTES = MAX_PDF_MB_CFG * 1024 * 1024
 
 
 def save_config(cfg=None):
@@ -269,6 +276,7 @@ def save_config(cfg=None):
             'reindex_token': REINDEX_TOKEN,
             'exclude': EXCLUDE_PATTERNS,
             'max_file_mb': MAX_FILE_MB_CFG,
+            'max_pdf_mb': MAX_PDF_MB_CFG,
             'skip_system_dirs': SKIP_SYSTEM_DIRS,
         }
     with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
@@ -484,25 +492,55 @@ def extract_text_xlsx(filepath):
 
 
 def extract_text_pdf(filepath):
+    """Постранично: большие OCR-PDF (~70 МБ) не держат весь текст в RAM сверх лимита."""
     if not PyPDF2:
         return ""
+    import gc
+    reader = None
     try:
         with open(filepath, 'rb') as f:
             reader = PyPDF2.PdfReader(f)
+            author = ''
+            try:
+                meta = reader.metadata
+                if meta:
+                    author = getattr(meta, 'author', None) or meta.get('/Author') or ''
+                    author = str(author).strip()[:200]
+            except Exception:
+                author = ''
+
+            total_pages = len(reader.pages)
+            n = min(total_pages, MAX_PDF_PAGES)
             parts = []
-            n = min(len(reader.pages), MAX_PDF_PAGES)
+            chars = 0
             for i in range(n):
                 try:
-                    t = reader.pages[i].extract_text()
-                    if t:
-                        parts.append(t)
+                    t = reader.pages[i].extract_text() or ''
                 except Exception:
-                    continue
-                if sum(len(x) for x in parts) > CONTENT_MAX_CHARS:
+                    t = ''
+                if t:
+                    parts.append(t)
+                    chars += len(t)
+                if chars >= CONTENT_MAX_CHARS:
                     break
-        return _limit_text(' '.join(parts))
-    except Exception:
+                # лёгкий прогресс по толстым PDF
+                if i > 0 and i % 25 == 0:
+                    log("  PDF стр. %s/%s, текста ~%s символов..." % (i, n, chars))
+
+            text = _limit_text(' '.join(parts))
+            # author возвращаем через временный атрибут — см. extract_text_and_meta
+            extract_text_pdf._last_author = author
+            return text
+    except Exception as e:
+        log("PDF ошибка %s: %s" % (filepath, e))
+        extract_text_pdf._last_author = ''
         return ""
+    finally:
+        reader = None
+        gc.collect()
+
+
+extract_text_pdf._last_author = ''
 
 
 def extract_text_docx(filepath):
@@ -553,7 +591,6 @@ def extract_text_rtf(filepath):
     try:
         with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
             raw = f.read(CONTENT_MAX_CHARS * 2)
-        # упрощённая очистка RTF
         raw = re.sub(r'\\\'[0-9a-fA-F]{2}', ' ', raw)
         raw = re.sub(r'\\[a-zA-Z]+-?\d* ?', ' ', raw)
         raw = re.sub(r'[{}]', ' ', raw)
@@ -607,6 +644,18 @@ def extract_author(filepath):
     return ""
 
 
+def extract_text_and_meta(filepath):
+    """Текст + автор за один проход (важно для тяжёлых PDF)."""
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext == '.pdf':
+        text = extract_text_pdf(filepath)
+        author = getattr(extract_text_pdf, '_last_author', '') or ''
+        return text, author
+    text = extract_text(filepath)
+    author = extract_author(filepath)
+    return text, author
+
+
 def extract_text(filepath):
     """Извлекает текст; всегда с лимитом размера. Рекурсия папок — в update_index."""
     ext = os.path.splitext(filepath)[1].lower()
@@ -615,8 +664,9 @@ def extract_text(filepath):
     except Exception:
         return ""
 
-    # Очень большие файлы — не грузим в RAM целиком
-    if size > MAX_FILE_BYTES:
+    # Лимит размера: у PDF отдельный (OCR часто 50–100 МБ)
+    limit = MAX_PDF_BYTES if ext == '.pdf' else MAX_FILE_BYTES
+    if size > limit:
         return ""
 
     try:
@@ -774,8 +824,8 @@ def update_index(full_rebuild=False):
         log("ИНДЕКСАЦИЯ v%s | full=%s" % (VERSION, full_rebuild))
         log("База сохраняется сюда: %s" % DB_PATH)
         log("Рекурсивный обход: ДА (os.walk по всем подпапкам)")
-        log("Лимит файла: %s МБ | контент до %s символов" % (
-            MAX_FILE_MB_CFG, CONTENT_MAX_CHARS))
+        log("Лимит файла: %s МБ | PDF до %s МБ | контент до %s символов" % (
+            MAX_FILE_MB_CFG, MAX_PDF_MB_CFG, CONTENT_MAX_CHARS))
         log("Форматы: %s" % ', '.join(sorted(INDEXED_EXTS)))
         log("=" * 60)
 
@@ -846,18 +896,22 @@ def update_index(full_rebuild=False):
                         INDEX_STATE['done'] += 1
                         continue
 
-                    # Крупный файл — индексируем только имя (без выжирания RAM)
-                    if fsize > MAX_FILE_BYTES:
+                    # Лимит: у PDF выше (OCR ~70 МБ), остальные — max_file_mb
+                    size_limit = MAX_PDF_BYTES if ext == '.pdf' else MAX_FILE_BYTES
+                    if fsize > size_limit:
                         content = file
                         author = ''
-                        log("БОЛЬШОЙ файл (%.1f МБ), только имя: %s" % (
+                        log("СЛИШКОМ БОЛЬШОЙ (%.1f МБ > лимит), только имя: %s" % (
                             fsize / (1024 * 1024), full_path))
                     else:
-                        log("Читаю: %s (%.1f МБ)" % (full_path, fsize / (1024 * 1024)))
-                        content = extract_text(full_path)
+                        if ext == '.pdf' and fsize > 20 * 1024 * 1024:
+                            log("OCR-PDF %.1f МБ, читаю постранично: %s" % (
+                                fsize / (1024 * 1024), full_path))
+                        else:
+                            log("Читаю: %s (%.1f МБ)" % (full_path, fsize / (1024 * 1024)))
+                        content, author = extract_text_and_meta(full_path)
                         if len(content) < 1:
                             content = file
-                        author = extract_author(full_path)
 
                     ngrams = make_ngrams(file + ' ' + author + ' ' + content)
                     mtime, ctime = get_file_times(full_path)
@@ -886,6 +940,9 @@ def update_index(full_rebuild=False):
                     # освобождаем ссылки
                     content = None
                     ngrams = None
+                    author = None
+                    if ext == '.pdf':
+                        gc.collect()
 
         INDEX_STATE['phase'] = 'cleanup'
         for path in list(existing.keys()):
