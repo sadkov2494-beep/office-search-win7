@@ -50,7 +50,7 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.2.0"
+VERSION = "4.2.1"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -1193,6 +1193,7 @@ def parse_search_query(raw_query):
 
 
 def build_fts_match(text_query, author_filter=None):
+    """Собирает FTS5 MATCH. Между словами — явный AND (иначе syntax error near '(')."""
     parts = []
     if text_query:
         if text_query.startswith('"') and text_query.endswith('"') and len(text_query) >= 3:
@@ -1205,6 +1206,8 @@ def build_fts_match(text_query, author_filter=None):
                     continue
                 for part in cleaned.split():
                     part_l = part.lower()
+                    # FTS5 token: только буквы/цифры, иначе syntax error
+                    part_l = re.sub(r'[^a-zа-яё0-9]', '', part_l, flags=re.IGNORECASE)
                     if len(part_l) < 2:
                         continue
                     if len(part_l) < NGRAM_N:
@@ -1212,15 +1215,19 @@ def build_fts_match(text_query, author_filter=None):
                     else:
                         grams = [part_l[i:i + NGRAM_N] for i in range(0, len(part_l) - NGRAM_N + 1)]
                         grams = grams[:14]
-                        ngram_and = ' '.join('ngrams:%s' % g for g in grams)
+                        # Явный AND внутри группы n-грамм
+                        ngram_and = ' AND '.join('ngrams:%s' % g for g in grams)
                         parts.append('(%s* OR (%s))' % (part_l, ngram_and))
 
     if author_filter and len(author_filter) >= 2:
-        parts.append('author:%s*' % author_filter)
+        author_clean = re.sub(r'[^a-zа-яё0-9]', '', author_filter, flags=re.IGNORECASE)
+        if len(author_clean) >= 2:
+            parts.append('author:%s*' % author_clean)
 
     if not parts:
         return None
-    return ' '.join(parts)
+    # Важно: между группами нужен AND, не пробел
+    return ' AND '.join(parts)
 
 
 def format_ts(ts):
@@ -1338,7 +1345,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   <div class="topbar">
     <div class="brand">
       <h1>Офисный поисковик</h1>
-      <span class="tag">v4.2.0 · офлайн · Windows 7+</span>
+      <span class="tag">v4.2.1 · офлайн · Windows 7+</span>
     </div>
     <div class="top-actions">
       <button type="button" onclick="openHelp()">Справка</button>
