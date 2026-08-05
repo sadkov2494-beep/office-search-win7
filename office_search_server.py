@@ -50,7 +50,7 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.2.1"
+VERSION = "4.3.0"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -765,7 +765,7 @@ def extract_text(filepath):
 def schema_ok(cursor):
     try:
         cursor.execute(
-            "SELECT path, filename, content, ngrams, author, file_hash, mtime, ctime, ext "
+            "SELECT path, filename, content, ngrams, author, file_hash, mtime, ctime, ext, size "
             "FROM files_fts LIMIT 0"
         )
         return True
@@ -785,7 +785,8 @@ def create_schema(cursor):
             file_hash UNINDEXED,
             mtime UNINDEXED,
             ctime UNINDEXED,
-            ext UNINDEXED
+            ext UNINDEXED,
+            size UNINDEXED
         )
     ''')
 
@@ -793,20 +794,20 @@ def create_schema(cursor):
 def ensure_schema(conn, force_rebuild=False):
     cursor = conn.cursor()
     if force_rebuild or not schema_ok(cursor):
-        log("Создаю схему индекса v4.1 (ngrams + author)...")
+        log("Создаю схему индекса v4.3 (ngrams + author + size)...")
         create_schema(cursor)
         conn.commit()
         return True
     return False
 
 
-def upsert_file(cursor, path, filename, content, ngrams, author, file_hash, mtime, ctime, ext):
+def upsert_file(cursor, path, filename, content, ngrams, author, file_hash, mtime, ctime, ext, size):
     cursor.execute('DELETE FROM files_fts WHERE path = ?', (path,))
     cursor.execute('''
         INSERT INTO files_fts
-            (path, filename, content, ngrams, author, file_hash, mtime, ctime, ext)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (path, filename, content, ngrams, author, file_hash, mtime, ctime, ext))
+            (path, filename, content, ngrams, author, file_hash, mtime, ctime, ext, size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (path, filename, content, ngrams, author, file_hash, mtime, ctime, ext, size))
 
 
 def refresh_suggest_cache(conn=None):
@@ -956,7 +957,7 @@ def update_index(full_rebuild=False):
                     try:
                         upsert_file(
                             cursor, full_path, file, content, ngrams, author,
-                            file_hash, mtime, ctime, ext
+                            file_hash, mtime, ctime, ext, float(fsize)
                         )
                         if full_path in existing:
                             INDEX_STATE['updated'] += 1
@@ -1192,32 +1193,51 @@ def parse_search_query(raw_query):
     }
 
 
-def build_fts_match(text_query, author_filter=None):
-    """Собирает FTS5 MATCH. Между словами — явный AND (иначе syntax error near '(')."""
+def tokenize_query_words(text_query):
+    """Слова запроса без операторов FTS (для AND-поиска)."""
+    words = []
+    if not text_query:
+        return words
+    for word in text_query.split():
+        cleaned = re.sub(r'["\(\)\+\-\:\^\*]', ' ', word).strip()
+        if not cleaned:
+            continue
+        for part in cleaned.split():
+            part_l = part.lower()
+            part_l = re.sub(r'[^a-zа-яё0-9]', '', part_l, flags=re.IGNORECASE)
+            if len(part_l) >= 2:
+                words.append(part_l)
+    return words
+
+
+def build_fts_match(text_query, author_filter=None, simple=False):
+    """
+    Без кавычек: все слова обязательны (AND), порядок не важен.
+    В кавычках: точная фраза.
+    simple=True — только prefix* без n-грамм (fallback при ошибке FTS).
+    """
     parts = []
     if text_query:
         if text_query.startswith('"') and text_query.endswith('"') and len(text_query) >= 3:
-            inner = text_query[1:-1].replace('"', ' ')
-            parts.append('"%s"' % inner)
+            inner = re.sub(r'\s+', ' ', text_query[1:-1].replace('"', ' ')).strip()
+            if inner:
+                parts.append('"%s"' % inner)
         else:
-            for word in text_query.split():
-                cleaned = re.sub(r'["\(\)\+\-\:\^\*]', ' ', word).strip()
-                if not cleaned:
-                    continue
-                for part in cleaned.split():
-                    part_l = part.lower()
-                    # FTS5 token: только буквы/цифры, иначе syntax error
-                    part_l = re.sub(r'[^a-zа-яё0-9]', '', part_l, flags=re.IGNORECASE)
-                    if len(part_l) < 2:
-                        continue
-                    if len(part_l) < NGRAM_N:
-                        parts.append('(%s* OR ngrams:%s)' % (part_l, part_l))
-                    else:
-                        grams = [part_l[i:i + NGRAM_N] for i in range(0, len(part_l) - NGRAM_N + 1)]
-                        grams = grams[:14]
-                        # Явный AND внутри группы n-грамм
-                        ngram_and = ' AND '.join('ngrams:%s' % g for g in grams)
-                        parts.append('(%s* OR (%s))' % (part_l, ngram_and))
+            words = tokenize_query_words(text_query)
+            if len(words) >= 2 or simple:
+                # Несколько слов: только prefix AND — надёжно для FTS5
+                # (середина слова для фраз из 2+ слов — через каждое слово*)
+                for w in words:
+                    parts.append(w + '*')
+            elif len(words) == 1:
+                w = words[0]
+                if len(w) < NGRAM_N:
+                    parts.append(w + '*')
+                else:
+                    grams = [w[i:i + NGRAM_N] for i in range(0, len(w) - NGRAM_N + 1)][:14]
+                    # Одно слово: prefix ИЛИ все n-граммы (поиск по середине)
+                    ngram_and = ' AND '.join('ngrams:%s' % g for g in grams)
+                    parts.append('(%s* OR (%s))' % (w, ngram_and))
 
     if author_filter and len(author_filter) >= 2:
         author_clean = re.sub(r'[^a-zа-яё0-9]', '', author_filter, flags=re.IGNORECASE)
@@ -1226,7 +1246,6 @@ def build_fts_match(text_query, author_filter=None):
 
     if not parts:
         return None
-    # Важно: между группами нужен AND, не пробел
     return ' AND '.join(parts)
 
 
@@ -1235,6 +1254,37 @@ def format_ts(ts):
         return datetime.fromtimestamp(float(ts)).strftime('%d.%m.%Y %H:%M')
     except Exception:
         return ''
+
+
+def format_size(n):
+    try:
+        n = float(n or 0)
+    except Exception:
+        return ''
+    if n < 1024:
+        return '%s Б' % int(n)
+    if n < 1024 * 1024:
+        return '%.1f КБ' % (n / 1024.0)
+    return '%.1f МБ' % (n / (1024.0 * 1024.0))
+
+
+def sort_sql_clause(sort_key):
+    """ORDER BY для выдачи."""
+    key = (sort_key or 'rank').lower().strip()
+    if key in ('mtime', 'date', 'modified'):
+        return 'CAST(mtime AS REAL) DESC'
+    if key in ('mtime_asc',):
+        return 'CAST(mtime AS REAL) ASC'
+    if key in ('ctime', 'created'):
+        return 'CAST(ctime AS REAL) DESC'
+    if key in ('size', 'size_desc'):
+        return 'CAST(size AS REAL) DESC'
+    if key in ('size_asc',):
+        return 'CAST(size AS REAL) ASC'
+    if key in ('name',):
+        return 'filename COLLATE NOCASE ASC'
+    # релевантность FTS
+    return 'rank'
 
 
 def check_reindex_access():
@@ -1287,7 +1337,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
 .search-row input:focus{border-color:var(--accent);background:var(--card)}
 .search-row .primary{padding:14px 26px;font-size:16px;background:var(--accent);color:#fff;border:none;border-radius:12px;cursor:pointer;font-weight:700}
 .search-row .primary:hover{background:var(--accent2)}
-.suggest{display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 28px var(--shadow);z-index:50;max-height:240px;overflow-y:auto}
+.suggest{display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 28px var(--shadow);z-index:50;max-height:320px;overflow-y:auto}
 .suggest.open{display:block}
 .suggest div{padding:10px 14px;cursor:pointer;font-size:14px;border-top:1px solid var(--border)}
 .suggest div:first-child{border-top:none}
@@ -1304,6 +1354,11 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
 .status-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:13px;color:var(--hint);margin-bottom:12px;min-height:20px}
 .pill{background:var(--badge);color:var(--badgefg);padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
 .stats{color:var(--hint);font-size:13px;margin-bottom:10px}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.toolbar label{font-size:13px;color:var(--muted)}
+.toolbar select{padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:13px}
+.suggest div.hint-line{font-size:11px;color:var(--hint);padding:6px 14px;border-top:none;cursor:default}
+.suggest div.hint-line:hover{background:transparent;color:var(--hint)}
 .result-item{background:var(--card);border-radius:12px;padding:14px 16px;margin-bottom:10px;border:1px solid var(--border);box-shadow:0 2px 8px var(--shadow)}
 .filename{font-size:16px;font-weight:650;color:var(--text);text-decoration:none;cursor:pointer}
 .filename:hover{color:var(--accent);text-decoration:underline}
@@ -1345,7 +1400,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   <div class="topbar">
     <div class="brand">
       <h1>Офисный поисковик</h1>
-      <span class="tag">v4.2.1 · офлайн · Windows 7+</span>
+      <span class="tag">v4.3.0 · офлайн · Windows 7+</span>
     </div>
     <div class="top-actions">
       <button type="button" onclick="openHelp()">Справка</button>
@@ -1364,6 +1419,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
       <div id="suggest" class="suggest"></div>
     </div>
     <div class="chips" id="chips">
+      <button type="button" class="chip" data-q="акт сверки"><b>акт сверки</b> — все слова, любой порядок</button>
       <button type="button" class="chip" data-q="догов"><b>догов</b> — начало слова</button>
       <button type="button" class="chip" data-q="вир"><b>вир</b> — внутри слова</button>
       <button type="button" class="chip" data-q="тип:pdf">только <b>PDF</b></button>
@@ -1378,9 +1434,9 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   <div class="help-grid">
     <div class="help-card">
       <h3>Как искать</h3>
-      <p><kbd>догов</kbd> найдёт договор, договоры.<br>
-      <kbd>вир</kbd> найдёт и внутри слова (коронавирус).<br>
-      <kbd>"акт сверки"</kbd> — точная фраза.</p>
+      <p><kbd>акт сверки</kbd> — все слова (порядок не важен).<br>
+      <kbd>догов</kbd> — начало слова; <kbd>вир</kbd> — внутри слова.<br>
+      <kbd>"акт сверки"</kbd> — точная фраза целиком.</p>
     </div>
     <div class="help-card">
       <h3>Фильтры</h3>
@@ -1408,7 +1464,20 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     <span class="pill" id="idxPill">индекс…</span>
     <span id="idxInfo">загрузка статуса</span>
   </div>
-  <div id="stats" class="stats"></div>
+  <div class="toolbar" id="toolbar" style="display:none">
+    <div id="stats" class="stats" style="margin:0"></div>
+    <div>
+      <label for="sortSel">Сортировка:</label>
+      <select id="sortSel">
+        <option value="rank">по релевантности</option>
+        <option value="mtime">сначала новые</option>
+        <option value="mtime_asc">сначала старые</option>
+        <option value="size">сначала большие</option>
+        <option value="size_asc">сначала маленькие</option>
+        <option value="name">по имени</option>
+      </select>
+    </div>
+  </div>
   <div id="results">
     <div class="empty welcome">
       <div class="title">Готов к поиску</div>
@@ -1429,7 +1498,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     <h2>Справка по запросам</h2>
     <p class="lead">Операторы можно комбинировать в одной строке.</p>
     <div class="note">
-      <b>Текст:</b> договор &nbsp;|&nbsp; догов* (автоматически) &nbsp;|&nbsp; вир (середина слова)<br><br>
+      <b>Текст:</b> акт сверки = все слова (AND), порядок не важен<br>догов = начало слова · вир = середина (одно слово) · "фраза" = точное совпадение<br><br>
       <b>Тип:</b> тип:pdf · тип:docx · xlsx · word · excel<br><br>
       <b>Автор:</b> автор:Петров<br><br>
       <b>Даты:</b> изменен:сегодня | вчера | неделя | месяц | год | 2026 | 2026-08 | 2026-08-01<br>
@@ -1478,7 +1547,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     </div>
     <div class="status-line" id="cfgStatus"></div>
     <div class="note">«Обновить индекс» — только новые/изменённые файлы.<br>
-    «Полная переиндексация» — пересобрать всё (нужно после смены лимитов PDF).<br>
+    «Полная переиндексация» — пересобрать всё (нужно после обновления до 4.3 и после смены лимитов PDF).<br>
     После смены порта/адреса перезапустите программу.</div>
     <div class="btns">
       <button type="button" onclick="doReindex(false)">Обновить индекс</button>
@@ -1500,9 +1569,20 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   var toastEl=document.getElementById('toast');
   var suggestEl=document.getElementById('suggest');
   var themeBtn=document.getElementById('themeBtn');
+  var sortSel=document.getElementById('sortSel');
+  var toolbar=document.getElementById('toolbar');
   var autoEnabled=false;
   var toastTimer=null,searchTimer=null,suggestTimer=null,statusTimer=null;
-  var suggestItems=[],suggestIndex=-1,lastQuery='',searchSeq=0;
+  var suggestItems=[],suggestIndex=-1,lastQuery='',searchSeq=0,suggestOpen=false;
+
+  function currentSort(){ return (sortSel && sortSel.value) ? sortSel.value : 'rank'; }
+  if(sortSel){
+    try{ var ss=localStorage.getItem('office_search_sort'); if(ss) sortSel.value=ss; }catch(e){}
+    sortSel.onchange=function(){
+      try{localStorage.setItem('office_search_sort', sortSel.value);}catch(e){}
+      if(queryInput.value.trim().length>=2) doSearch(true, true);
+    };
+  }
 
   function applyTheme(theme){
     document.documentElement.setAttribute('data-theme',theme);
@@ -1579,16 +1659,37 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     },function(){showToast('Ошибка открытия');});
   };
 
-  function hideSuggest(){suggestEl.className='suggest';suggestItems=[];suggestIndex=-1;}
+  function hideSuggest(){
+    suggestEl.className='suggest';
+    suggestItems=[];
+    suggestIndex=-1;
+    suggestOpen=false;
+  }
+  function highlightSuggest(){
+    var nodes=suggestEl.querySelectorAll('.sug-item');
+    for(var i=0;i<nodes.length;i++) nodes[i].className=(i===suggestIndex)?'sug-item active':'sug-item';
+    if(suggestIndex>=0&&nodes[suggestIndex]&&nodes[suggestIndex].scrollIntoView){
+      try{nodes[suggestIndex].scrollIntoView({block:'nearest'});}catch(e){nodes[suggestIndex].scrollIntoView(false);}
+    }
+  }
   function renderSuggest(items){
-    suggestItems=items||[]; suggestIndex=-1;
+    suggestItems=items||[];
+    suggestIndex=-1;
     if(!suggestItems.length){hideSuggest();return;}
-    var html='';
-    for(var i=0;i<suggestItems.length;i++) html+='<div data-i="'+i+'">'+escapeHtml(suggestItems[i])+'</div>';
-    suggestEl.innerHTML=html; suggestEl.className='suggest open';
-    var nodes=suggestEl.getElementsByTagName('div');
+    var html='<div class="hint-line">↑↓ выбрать · Enter подставить · Esc закрыть</div>';
+    for(var i=0;i<suggestItems.length;i++){
+      html+='<div data-i="'+i+'" class="sug-item">'+escapeHtml(suggestItems[i])+'</div>';
+    }
+    suggestEl.innerHTML=html;
+    suggestEl.className='suggest open';
+    suggestOpen=true;
+    var nodes=suggestEl.querySelectorAll('.sug-item');
     for(var j=0;j<nodes.length;j++){
-      nodes[j].onclick=(function(idx){return function(){applySuggest(idx);};})(j);
+      (function(idx){
+        nodes[idx].onmousedown=function(ev){ if(ev.preventDefault) ev.preventDefault(); };
+        nodes[idx].onmouseenter=function(){ suggestIndex=idx; highlightSuggest(); };
+        nodes[idx].onclick=function(){ applySuggest(idx); };
+      })(j);
     }
   }
   function applySuggest(idx){
@@ -1596,12 +1697,16 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     var parts=queryInput.value.split(/\s+/);
     parts[parts.length-1]=suggestItems[idx];
     queryInput.value=parts.join(' ').replace(/\s+$/,'')+' ';
-    hideSuggest(); queryInput.focus(); doSearch(true);
+    hideSuggest();
+    queryInput.focus();
+    doSearch(true, true);
   }
   function loadSuggest(){
     var q=queryInput.value.trim();
     if(q.length<2){hideSuggest();return;}
-    httpGet('/suggest?q='+encodeURIComponent(q),function(d){renderSuggest(d.suggestions||[]);},function(){hideSuggest();});
+    httpGet('/suggest?q='+encodeURIComponent(q),function(d){
+      renderSuggest(d.suggestions||[]);
+    },function(){});
   }
 
   var chips=document.getElementById('chips');
@@ -1615,26 +1720,37 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
       queryInput.value=q;
       queryInput.focus();
       if(q==='автор:'){ hideSuggest(); return; }
-      doSearch(true);
+      doSearch(true, true);
     };
   }
 
-  function doSearch(immediate){
+  function doSearch(immediate, keepSuggest){
     var query=queryInput.value.trim();
     if(query.length<2){
       resultsDiv.innerHTML='<div class="empty">Введите минимум 2 символа</div>';
-      statsDiv.textContent=''; return;
+      if(statsDiv) statsDiv.textContent='';
+      if(toolbar) toolbar.style.display='none';
+      return;
     }
-    if(!immediate&&query===lastQuery)return;
-    lastQuery=query; hideSuggest();
+    if(!immediate&&query===lastQuery) return;
+    lastQuery=query;
+    // Не закрываем подсказки при автопоиске — только по Esc / выборе / клику снаружи
+    if(!keepSuggest && immediate) hideSuggest();
     var seq=++searchSeq;
-    resultsDiv.innerHTML='<div class="loading">Поиск…</div>'; statsDiv.textContent='';
-    httpGet('/search?q='+encodeURIComponent(query),function(data){
+    resultsDiv.innerHTML='<div class="loading">Поиск…</div>';
+    var url='/search?q='+encodeURIComponent(query)+'&sort='+encodeURIComponent(currentSort());
+    httpGet(url,function(data){
       if(seq!==searchSeq)return;
-      if(data.error){resultsDiv.innerHTML='<div class="error">'+escapeHtml(data.error)+'</div>';return;}
+      if(data.error){
+        resultsDiv.innerHTML='<div class="error">'+escapeHtml(data.error)+'</div>';
+        if(toolbar) toolbar.style.display='none';
+        return;
+      }
       if(!data.total){
-        resultsDiv.innerHTML='<div class="empty">Ничего не найдено<br><span style="font-size:13px">Проверьте индекс в Настройках или уберите фильтры</span></div>';
-        statsDiv.textContent='';return;
+        resultsDiv.innerHTML='<div class="empty">Ничего не найдено<br><span style="font-size:13px">Без кавычек — все слова (порядок не важен). В кавычках — точная фраза.</span></div>';
+        if(statsDiv) statsDiv.textContent='';
+        if(toolbar) toolbar.style.display='none';
+        return;
       }
       var bits=[];
       if(data.filters){
@@ -1643,7 +1759,8 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
         if(data.filters.mtime)bits.push('изменён');
         if(data.filters.ctime)bits.push('создан');
       }
-      statsDiv.textContent='Найдено: '+data.total+' · '+data.time+' сек'+(bits.length?' · '+bits.join(', '):'');
+      if(toolbar) toolbar.style.display='flex';
+      if(statsDiv) statsDiv.textContent='Найдено: '+data.total+' · '+data.time+' сек'+(bits.length?' · '+bits.join(', '):'');
       var html='';
       for(var i=0;i<data.results.length;i++){
         var item=data.results[i];
@@ -1652,6 +1769,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
         html+='<div class="result-item" data-path="'+pathAttr+'">';
         html+='<a class="filename js-copy" href="#">'+escapeHtml(item.filename)+'</a>';
         html+='<div class="meta"><span class="ext-badge">'+escapeHtml(extLabel)+'</span>';
+        if(item.size)html+='<span>'+escapeHtml(item.size)+'</span>';
         if(item.author)html+='<span>Автор: '+escapeHtml(item.author)+'</span>';
         if(item.mtime)html+='<span>Изменён: '+escapeHtml(item.mtime)+'</span>';
         if(item.ctime)html+='<span>Создан: '+escapeHtml(item.ctime)+'</span>';
@@ -1672,26 +1790,55 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
 
   queryInput.onkeydown=function(e){
     e=e||window.event; var key=e.key||e.keyCode;
-    if(suggestEl.className.indexOf('open')>=0&&suggestItems.length){
-      if(key==='ArrowDown'||key===40){suggestIndex=(suggestIndex+1)%suggestItems.length;highlightSuggest();if(e.preventDefault)e.preventDefault();return;}
-      if(key==='ArrowUp'||key===38){suggestIndex=(suggestIndex-1+suggestItems.length)%suggestItems.length;highlightSuggest();if(e.preventDefault)e.preventDefault();return;}
-      if((key==='Enter'||key===13)&&suggestIndex>=0){applySuggest(suggestIndex);if(e.preventDefault)e.preventDefault();return;}
-      if(key==='Escape'||key===27){hideSuggest();return;}
+    if(suggestOpen&&suggestItems.length){
+      if(key==='ArrowDown'||key===40){
+        if(suggestIndex<0) suggestIndex=0;
+        else suggestIndex=(suggestIndex+1)%suggestItems.length;
+        highlightSuggest();
+        if(e.preventDefault) e.preventDefault();
+        return;
+      }
+      if(key==='ArrowUp'||key===38){
+        if(suggestIndex<0) suggestIndex=suggestItems.length-1;
+        else suggestIndex=(suggestIndex-1+suggestItems.length)%suggestItems.length;
+        highlightSuggest();
+        if(e.preventDefault) e.preventDefault();
+        return;
+      }
+      if((key==='Enter'||key===13)&&suggestIndex>=0){
+        applySuggest(suggestIndex);
+        if(e.preventDefault) e.preventDefault();
+        return;
+      }
+      if(key==='Escape'||key===27){
+        hideSuggest();
+        if(e.preventDefault) e.preventDefault();
+        return;
+      }
     }
-    if(key==='Enter'||key===13){if(e.preventDefault)e.preventDefault();hideSuggest();doSearch(true);}
+    if(key==='Enter'||key===13){
+      if(e.preventDefault) e.preventDefault();
+      hideSuggest();
+      doSearch(true, true);
+    }
   };
-  function highlightSuggest(){
-    var nodes=suggestEl.getElementsByTagName('div');
-    for(var i=0;i<nodes.length;i++) nodes[i].className=(i===suggestIndex)?'active':'';
-  }
+
   queryInput.oninput=function(){
     clearTimeout(searchTimer); clearTimeout(suggestTimer);
-    suggestTimer=setTimeout(loadSuggest,200);
-    searchTimer=setTimeout(function(){doSearch(false);},400);
+    // Подсказки живут отдельно и не гасятся автопоиском
+    suggestTimer=setTimeout(loadSuggest,180);
+    searchTimer=setTimeout(function(){ doSearch(false, true); },450);
   };
-  document.onclick=function(e){
+
+  document.onmousedown=function(e){
     e=e||window.event; var t=e.target||e.srcElement;
-    if(t!==queryInput&&t.parentNode!==suggestEl) hideSuggest();
+    var inside=false;
+    var n=t;
+    while(n){
+      if(n===suggestEl||n===queryInput){ inside=true; break; }
+      n=n.parentNode;
+    }
+    if(!inside) hideSuggest();
   };
 
   resultsDiv.onclick=function(e){
@@ -1726,7 +1873,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
       var st=d.index||{};
       if(st.running){
         pill.textContent='индексация…';
-        info.textContent='просмотрено '+(st.walked||0)+' · +'+(st.added||0)+' · БД '+(st.db_mb||d.db_size_mb||0)+' МБ · '+(st.current||'');
+        info.textContent='просмотрено '+(st.walked||0)+' · +'+(st.added||0)+' · БД '+(st.db_mb||d.db_size_mb||0)+' МБ';
       } else {
         pill.textContent='готово';
         info.textContent='в индексе: '+(d.files_count||0)+' файлов'+(d.db_size_mb!=null?' · БД '+d.db_size_mb+' МБ':'')+' · порт '+d.port;
@@ -1909,13 +2056,13 @@ def suggest():
     for w in words:
         if w.startswith(word) and w != word:
             out.append(w)
-        if len(out) >= 8:
+        if len(out) >= 12:
             break
-    if len(out) < 8:
+    if len(out) < 12:
         for w in words:
             if word in w and w not in out and w != word:
                 out.append(w)
-            if len(out) >= 8:
+            if len(out) >= 12:
                 break
     return jsonify({'suggestions': out})
 
@@ -1924,6 +2071,7 @@ def suggest():
 def search():
     start = time.time()
     raw_query = request.args.get('q', '').strip()
+    sort_key = request.args.get('sort', 'rank').strip()
     parsed = parse_search_query(raw_query)
     fts_match = build_fts_match(parsed['text'], parsed.get('author'))
     has_filter = bool(
@@ -1946,12 +2094,14 @@ def search():
             conn.close()
             return jsonify({
                 'results': [], 'total': 0, 'time': 0,
-                'error': 'Нужна полная переиндексация (Настройки)'
+                'error': 'Нужна полная переиндексация (Настройки) — обновилась схема'
             })
 
-        if fts_match:
+        order_by = sort_sql_clause(sort_key)
+
+        def run_match(match_expr):
             where = ['files_fts MATCH ?']
-            params = [fts_match]
+            params = [match_expr]
             if parsed['ext']:
                 where.append('ext = ?')
                 params.append(parsed['ext'])
@@ -1961,19 +2111,31 @@ def search():
             if parsed['ctime_range']:
                 where.append('CAST(ctime AS REAL) >= ? AND CAST(ctime AS REAL) < ?')
                 params.extend(parsed['ctime_range'])
+            order = order_by if order_by != 'rank' else 'rank'
             sql = '''
                 SELECT path, filename,
                        snippet(files_fts, 2, '<b>', '</b>', '...', 40) as snippet,
-                       mtime, ctime, ext, author
+                       mtime, ctime, ext, author, size
                 FROM files_fts
                 WHERE %s
-                ORDER BY rank
+                ORDER BY %s
                 LIMIT 100
-            ''' % (' AND '.join(where))
+            ''' % (' AND '.join(where), order)
             cursor.execute(sql, params)
+            return cursor.fetchall()
+
+        if fts_match:
+            try:
+                rows = run_match(fts_match)
+            except sqlite3.OperationalError:
+                simple = build_fts_match(parsed['text'], parsed.get('author'), simple=True)
+                if not simple:
+                    raise
+                log("FTS fallback simple: %s" % simple)
+                rows = run_match(simple)
         else:
             sql = '''
-                SELECT path, filename, '' as snippet, mtime, ctime, ext, author
+                SELECT path, filename, '' as snippet, mtime, ctime, ext, author, size
                 FROM files_fts WHERE 1=1
             '''
             params = []
@@ -1989,11 +2151,13 @@ def search():
             if parsed['ctime_range']:
                 sql += ' AND CAST(ctime AS REAL) >= ? AND CAST(ctime AS REAL) < ?'
                 params.extend(parsed['ctime_range'])
-            sql += ' ORDER BY CAST(mtime AS REAL) DESC LIMIT 100'
+            order = order_by if order_by != 'rank' else 'CAST(mtime AS REAL) DESC'
+            sql += ' ORDER BY %s LIMIT 100' % order
             cursor.execute(sql, params)
+            rows = cursor.fetchall()
 
         results = []
-        for row in cursor.fetchall():
+        for row in rows:
             results.append({
                 'path': row[0],
                 'filename': row[1],
@@ -2002,12 +2166,15 @@ def search():
                 'ctime': format_ts(row[4]),
                 'ext': row[5] or '',
                 'author': row[6] or '',
+                'size': format_size(row[7]),
+                'size_bytes': float(row[7] or 0),
             })
         conn.close()
         return jsonify({
             'results': results,
             'total': len(results),
             'time': round(time.time() - start, 3),
+            'sort': sort_key,
             'filters': {
                 'ext': parsed['ext'],
                 'author': parsed.get('author'),
