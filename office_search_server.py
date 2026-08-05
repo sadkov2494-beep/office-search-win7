@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Офисный поисковик v4.1
+Офисный поисковик v4.3
 Один EXE для Windows 7+ (сборка: Python 3.8 + PyInstaller 5.13).
 Офлайн. Браузер: Chrome / Firefox (не IE).
 
