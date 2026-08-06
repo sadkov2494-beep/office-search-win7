@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Офисный поисковик v4.3
+Офисный поисковик v4.4
 Один EXE для Windows 7+ (сборка: Python 3.8 + PyInstaller 5.13).
 Офлайн. Браузер: Chrome / Firefox (не IE).
+Запуск без окна консоли — иконка в системном трее.
 
 Запуск:
-  OfficeSearch.exe
-  OfficeSearch.exe --background
+  OfficeSearch.exe                 — трей + открыть поиск
+  OfficeSearch.exe --background    — трей без браузера (автозагрузка)
   OfficeSearch.exe --install-autostart
   OfficeSearch.exe --uninstall-autostart
   OfficeSearch.exe --reindex
@@ -25,6 +26,7 @@ import re
 import subprocess
 import argparse
 import traceback
+import webbrowser
 from datetime import datetime, timedelta
 
 # ---- Консоль Windows (cp1251 / Win7) ----
@@ -50,7 +52,9 @@ DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
 TASK_NAME = "OfficeSearchAutoStart"
-VERSION = "4.3.0"
+AUTOSTART_REG_NAME = "OfficeSearch"
+MUTEX_NAME = "Local\\OfficeSearchSingleton"
+VERSION = "4.4.0"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -1042,53 +1046,383 @@ def background_scheduler():
         time.sleep(60)
 
 
-# ---------- Автозапуск (планировщик заданий Win7+) ----------
+# ---------- Автозапуск (реестр HKCU\\...\\Run — без окна, без прав админа) ----------
 def exe_path():
     if IS_FROZEN:
         return sys.executable
     return os.path.abspath(__file__)
 
 
-def install_autostart():
+def autostart_command():
     target = exe_path()
     if IS_FROZEN:
-        tr = '"%s" --background' % target
-    else:
-        tr = '"%s" "%s" --background' % (sys.executable, target)
-    # ONLOGON работает на Win7 без прав администратора (текущий пользователь)
-    cmd = [
-        'schtasks', '/Create', '/F',
-        '/TN', TASK_NAME,
-        '/TR', tr,
-        '/SC', 'ONLOGON',
-    ]
+        return '"%s" --background' % target
+    return '"%s" "%s" --background' % (sys.executable, target)
+
+
+def _run_reg_key(access):
+    import winreg
+    return winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r'Software\Microsoft\Windows\CurrentVersion\Run',
+        0, access
+    )
+
+
+def install_autostart():
+    """Пишет в автозагрузку текущего пользователя (трей, без окна)."""
+    if sys.platform != 'win32':
+        return False, 'Автозагрузка только на Windows'
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding='cp866', errors='replace')
-        ok = r.returncode == 0
-        log("install-autostart: %s" % ((r.stdout or '') + (r.stderr or '')))
-        return ok, (r.stdout or r.stderr or '').strip()
+        import winreg
+        key = _run_reg_key(winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, AUTOSTART_REG_NAME, 0, winreg.REG_SZ, autostart_command())
+        winreg.CloseKey(key)
+        # Убрать старую задачу планировщика, если была
+        try:
+            subprocess.run(
+                ['schtasks', '/Delete', '/F', '/TN', TASK_NAME],
+                capture_output=True, text=True, encoding='cp866', errors='replace'
+            )
+        except Exception:
+            pass
+        log("Автозагрузка включена (реестр Run)")
+        return True, 'Автозагрузка включена: при входе в Windows — в трее, без окна'
     except Exception as e:
+        log("install-autostart: %s" % e)
         return False, str(e)
 
 
 def uninstall_autostart():
-    cmd = ['schtasks', '/Delete', '/F', '/TN', TASK_NAME]
+    if sys.platform != 'win32':
+        return False, 'Автозагрузка только на Windows'
+    ok = False
+    msgs = []
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding='cp866', errors='replace')
-        ok = r.returncode == 0
-        log("uninstall-autostart: %s" % ((r.stdout or '') + (r.stderr or '')))
-        return ok, (r.stdout or r.stderr or '').strip()
+        import winreg
+        key = _run_reg_key(winreg.KEY_SET_VALUE)
+        try:
+            winreg.DeleteValue(key, AUTOSTART_REG_NAME)
+            ok = True
+            msgs.append('удалено из автозагрузки')
+        except FileNotFoundError:
+            msgs.append('в реестре не было')
+        except OSError:
+            msgs.append('в реестре не было')
+        winreg.CloseKey(key)
     except Exception as e:
-        return False, str(e)
+        msgs.append(str(e))
+    try:
+        r = subprocess.run(
+            ['schtasks', '/Delete', '/F', '/TN', TASK_NAME],
+            capture_output=True, text=True, encoding='cp866', errors='replace'
+        )
+        if r.returncode == 0:
+            ok = True
+            msgs.append('старая задача планировщика удалена')
+    except Exception:
+        pass
+    log("uninstall-autostart: %s" % '; '.join(msgs))
+    return ok or True, '; '.join(msgs) if msgs else 'OK'
 
 
 def autostart_status():
-    cmd = ['schtasks', '/Query', '/TN', TASK_NAME]
+    if sys.platform != 'win32':
+        return False
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding='cp866', errors='replace')
+        import winreg
+        key = _run_reg_key(winreg.KEY_READ)
+        try:
+            winreg.QueryValueEx(key, AUTOSTART_REG_NAME)
+            winreg.CloseKey(key)
+            return True
+        except FileNotFoundError:
+            winreg.CloseKey(key)
+        except OSError:
+            winreg.CloseKey(key)
+    except Exception:
+        pass
+    # Совместимость со старой установкой через schtasks
+    try:
+        r = subprocess.run(
+            ['schtasks', '/Query', '/TN', TASK_NAME],
+            capture_output=True, text=True, encoding='cp866', errors='replace'
+        )
         return r.returncode == 0
     except Exception:
         return False
+
+
+# ---------- Трей / без окна (Windows) ----------
+def setup_quiet_mode():
+    """Логи в файл, спрятать консоль если она есть."""
+    try:
+        log_f = open(LOG_PATH, 'a', encoding='utf-8')
+        sys.stdout = log_f
+        sys.stderr = log_f
+    except Exception:
+        pass
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+        except Exception:
+            pass
+
+
+def search_url():
+    return 'http://127.0.0.1:%s/' % PORT
+
+
+def open_search_in_browser():
+    url = search_url()
+    try:
+        webbrowser.open(url)
+        log("Открыт браузер: %s" % url)
+    except Exception as e:
+        log("Не удалось открыть браузер: %s" % e)
+
+
+def acquire_single_instance():
+    """Один экземпляр. False — уже запущен (открыть браузер у существующего)."""
+    if sys.platform != 'win32':
+        return True, None
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        last = kernel32.GetLastError()
+        # ERROR_ALREADY_EXISTS = 183
+        if last == 183:
+            return False, handle
+        return True, handle
+    except Exception as e:
+        log("mutex: %s" % e)
+        return True, None
+
+
+def _load_tray_icon(user32, shell32):
+    """HICON для трея: из EXE / icon.ico / shell32."""
+    import ctypes
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x0010
+    LR_DEFAULTSIZE = 0x0040
+    user32.LoadImageW.restype = ctypes.c_void_p
+    shell32.ExtractIconW.restype = ctypes.c_void_p
+    user32.LoadIconW.restype = ctypes.c_void_p
+    candidates = []
+    if IS_FROZEN:
+        candidates.append(sys.executable)
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        candidates.append(os.path.join(meipass, 'icon.ico'))
+    candidates.append(os.path.join(BASE_DIR, 'icon.ico'))
+    for path in candidates:
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            hicon = user32.LoadImageW(
+                None, path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_DEFAULTSIZE
+            )
+            if hicon:
+                return hicon
+        except Exception:
+            pass
+        try:
+            hicon = shell32.ExtractIconW(0, path, 0)
+            if hicon and int(hicon) not in (0, -1):
+                return hicon
+        except Exception:
+            pass
+    try:
+        hicon = shell32.ExtractIconW(0, 'shell32.dll', 1)
+        if hicon and int(hicon) not in (0, -1):
+            return hicon
+    except Exception:
+        pass
+    return user32.LoadIconW(None, ctypes.c_void_p(32512))  # IDI_APPLICATION
+
+
+class TrayController(object):
+    """Иконка в системном трее + меню (Win7+)."""
+
+    def __init__(self):
+        self._stop = threading.Event()
+        self._thread = None
+        self._hwnd = None
+
+    def start(self):
+        if sys.platform != 'win32':
+            return False
+        self._thread = threading.Thread(target=self._run, name='tray', daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self):
+        self._stop.set()
+        if sys.platform == 'win32' and self._hwnd:
+            try:
+                import ctypes
+                ctypes.windll.user32.PostMessageW(self._hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            except Exception:
+                pass
+
+    def wait(self):
+        while not self._stop.wait(0.5):
+            pass
+
+    def _run(self):
+        try:
+            self._message_loop()
+        except Exception as e:
+            log("tray error: %s" % e)
+            traceback.print_exc()
+        finally:
+            self._stop.set()
+
+    def _message_loop(self):
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+
+        WM_DESTROY = 0x0002
+        WM_COMMAND = 0x0111
+        WM_LBUTTONUP = 0x0202
+        WM_RBUTTONUP = 0x0205
+        WM_TRAY = 0x0400 + 20
+        NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+        NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+        ID_OPEN, ID_LOG, ID_EXIT = 1001, 1002, 1003
+
+        class NOTIFYICONDATA(ctypes.Structure):
+            _fields_ = [
+                ('cbSize', wintypes.DWORD),
+                ('hWnd', wintypes.HWND),
+                ('uID', wintypes.UINT),
+                ('uFlags', wintypes.UINT),
+                ('uCallbackMessage', wintypes.UINT),
+                ('hIcon', wintypes.HANDLE),
+                ('szTip', wintypes.WCHAR * 128),
+            ]
+
+        WNDPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        )
+
+        self._nid = None
+        self._hicon = None
+
+        def show_menu(hwnd):
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            menu = user32.CreatePopupMenu()
+            user32.AppendMenuW(menu, 0, ID_OPEN, 'Открыть поиск')
+            user32.AppendMenuW(menu, 0, ID_LOG, 'Открыть журнал')
+            user32.AppendMenuW(menu, 0x0800, 0, None)  # MF_SEPARATOR
+            user32.AppendMenuW(menu, 0, ID_EXIT, 'Выход')
+            user32.SetForegroundWindow(hwnd)
+            cmd = user32.TrackPopupMenu(
+                menu, 0x0100 | 0x0002, pt.x, pt.y, 0, hwnd, None
+            )  # TPM_RETURNCMD | TPM_RIGHTBUTTON
+            user32.DestroyMenu(menu)
+            user32.PostMessageW(hwnd, 0, 0, 0)
+            if cmd == ID_OPEN:
+                open_search_in_browser()
+            elif cmd == ID_LOG:
+                try:
+                    os.startfile(LOG_PATH)
+                except Exception:
+                    open_search_in_browser()
+            elif cmd == ID_EXIT:
+                user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+
+        def wnd_proc(hwnd, msg, wparam, lparam):
+            if msg == WM_TRAY:
+                if lparam in (WM_LBUTTONUP, 0x0203):  # click / dblclick
+                    open_search_in_browser()
+                elif lparam == WM_RBUTTONUP:
+                    show_menu(hwnd)
+                return 0
+            if msg == WM_DESTROY:
+                if self._nid is not None:
+                    shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
+                    self._nid = None
+                user32.PostQuitMessage(0)
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._wndproc = WNDPROC(wnd_proc)
+
+        class WNDCLASS(ctypes.Structure):
+            _fields_ = [
+                ('style', wintypes.UINT),
+                ('lpfnWndProc', WNDPROC),
+                ('cbClsExtra', ctypes.c_int),
+                ('cbWndExtra', ctypes.c_int),
+                ('hInstance', wintypes.HINSTANCE),
+                ('hIcon', wintypes.HANDLE),
+                ('hCursor', wintypes.HANDLE),
+                ('hbrBackground', wintypes.HANDLE),
+                ('lpszMenuName', wintypes.LPCWSTR),
+                ('lpszClassName', wintypes.LPCWSTR),
+            ]
+
+        hinst = kernel32.GetModuleHandleW(None)
+        class_name = 'OfficeSearchTrayClass'
+        wcx = WNDCLASS()
+        wcx.style = 0
+        wcx.lpfnWndProc = self._wndproc
+        wcx.cbClsExtra = 0
+        wcx.cbWndExtra = 0
+        wcx.hInstance = hinst
+        wcx.hIcon = None
+        wcx.hCursor = None
+        wcx.hbrBackground = None
+        wcx.lpszMenuName = None
+        wcx.lpszClassName = class_name
+        atom = user32.RegisterClassW(ctypes.byref(wcx))
+        if not atom:
+            err = kernel32.GetLastError()
+            if err != 1410:  # already registered
+                raise ctypes.WinError(err)
+
+        hwnd = user32.CreateWindowExW(
+            0, class_name, 'OfficeSearch', 0,
+            0, 0, 0, 0, None, None, hinst, None
+        )
+        if not hwnd:
+            raise ctypes.WinError()
+        self._hwnd = hwnd
+
+        hicon = _load_tray_icon(user32, shell32)
+        self._hicon = hicon
+        nid = NOTIFYICONDATA()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATA)
+        nid.hWnd = hwnd
+        nid.uID = 1
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = hicon
+        tip = 'Офисный поисковик v%s' % VERSION
+        nid.szTip = tip[:127]
+        if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
+            log("Shell_NotifyIcon ADD failed")
+        self._nid = nid
+        log("Иконка в трее")
+
+        msg = wintypes.MSG()
+        while not self._stop.is_set():
+            ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if ret == 0 or ret == -1:
+                break
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        self._stop.set()
 
 
 # ---------- Парсинг запроса ----------
@@ -1400,7 +1734,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   <div class="topbar">
     <div class="brand">
       <h1>Офисный поисковик</h1>
-      <span class="tag">v4.3.0 · офлайн · Windows 7+</span>
+      <span class="tag">v4.4.0 · трей · Windows 7+</span>
     </div>
     <div class="top-actions">
       <button type="button" onclick="openHelp()">Справка</button>
@@ -1490,7 +1824,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     </div>
   </div>
 
-  <div class="footer">Chrome или Firefox · IE не поддерживается · автозапуск в Настройках</div>
+  <div class="footer">Работает в трее · Chrome/Firefox · автозагрузка в Настройках</div>
 </div>
 
 <div id="helpBg" class="modal-bg">
@@ -1547,8 +1881,9 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
     </div>
     <div class="status-line" id="cfgStatus"></div>
     <div class="note">«Обновить индекс» — только новые/изменённые файлы.<br>
-    «Полная переиндексация» — пересобрать всё (нужно после обновления до 4.3 и после смены лимитов PDF).<br>
-    После смены порта/адреса перезапустите программу.</div>
+    «Полная переиндексация» — пересобрать всё (нужно после обновления версии и смены лимитов PDF).<br>
+    «Автозапуск» — при входе в Windows программа стартует в трее <b>без окна</b>.<br>
+    После смены порта/адреса перезапустите программу (Выход в трее → снова запустить).</div>
     <div class="btns">
       <button type="button" onclick="doReindex(false)">Обновить индекс</button>
       <button type="button" onclick="doReindex(true)">Полная переиндексация</button>
@@ -1896,7 +2231,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
       document.getElementById('cfgPdfMb').value=(d.max_pdf_mb!=null?d.max_pdf_mb:150);
       document.getElementById('cfgPdfPages').value=(d.max_pdf_pages!=null?d.max_pdf_pages:350);
       autoEnabled=!!d.autostart;
-      document.getElementById('autoBtn').textContent=autoEnabled?'Отключить автозапуск':'Включить автозапуск';
+      document.getElementById('autoBtn').textContent=autoEnabled?'Отключить автозапуск':'Включить автозапуск (в трей)';
       var st=d.index||{};
       document.getElementById('cfgStatus').textContent=
         'Файлов в индексе: '+(d.files_count||0)+
@@ -2256,23 +2591,34 @@ def status():
 
 
 def setup_background_mode():
-    """Режим автозапуска: логи в файл, без интерактива."""
-    try:
-        log_f = open(LOG_PATH, 'a', encoding='utf-8')
-        sys.stdout = log_f
-        sys.stderr = log_f
-    except Exception:
-        pass
+    """Режим автозапуска: без окна, логи в файл."""
+    setup_quiet_mode()
     log("Запуск в фоне (--background)")
+
+
+def wait_port_ready(timeout=12.0):
+    """Ждём, пока Flask начнёт принимать соединения."""
+    import socket
+    deadline = time.time() + timeout
+    host = '127.0.0.1'
+    while time.time() < deadline:
+        try:
+            s = socket.create_connection((host, PORT), timeout=0.4)
+            s.close()
+            return True
+        except Exception:
+            time.sleep(0.2)
+    return False
 
 
 def parse_args(argv):
     p = argparse.ArgumentParser(add_help=True)
-    p.add_argument('--background', action='store_true', help='Фоновый режим (автозапуск)')
+    p.add_argument('--background', action='store_true', help='Трей без открытия браузера (автозагрузка)')
     p.add_argument('--install-autostart', action='store_true')
     p.add_argument('--uninstall-autostart', action='store_true')
     p.add_argument('--reindex', action='store_true')
     p.add_argument('--reindex-full', action='store_true')
+    p.add_argument('--no-tray', action='store_true', help='Без трея (консольный режим)')
     p.add_argument('--port', type=int, default=None)
     return p.parse_args(argv)
 
@@ -2283,8 +2629,14 @@ def main(argv=None):
         argv = sys.argv[1:]
     args = parse_args(argv)
 
+    # EXE без консоли / автозагрузка — тихо
+    use_tray = False
+    if IS_FROZEN and not args.no_tray and sys.platform == 'win32':
+        use_tray = True
+        setup_quiet_mode()
     if args.background:
         setup_background_mode()
+        use_tray = (sys.platform == 'win32' and not args.no_tray)
 
     load_config()
     if args.port:
@@ -2299,20 +2651,30 @@ def main(argv=None):
         print("OK" if ok else "FAIL", msg)
         return 0 if ok else 1
 
-    print("")
-    print("=" * 60)
-    print("ОФИСНЫЙ ПОИСКОВИК v%s  |  Windows 7+  |  офлайн" % VERSION)
-    print("=" * 60)
-    print("  Каталог:", BASE_DIR)
-    print("  Порт:", PORT, "| bind:", BIND_HOST)
-    print("  Python:", sys.version.split()[0], "| SQLite:", sqlite3.sqlite_version)
-    if sys.version_info >= (3, 9):
-        print("  ВНИМАНИЕ: для Win7 собирайте EXE на Python 3.8.10")
-    print("=" * 60)
+    # Второй запуск EXE → просто открыть поиск в браузере
+    primary, _mutex = acquire_single_instance()
+    if not primary:
+        log("Уже запущен — открываю браузер")
+        open_search_in_browser()
+        return 0
 
-    print("\nПапки:")
-    for i, folder in enumerate(FOLDERS_TO_INDEX, 1):
-        print("  %s. [%s] %s" % (i, "OK" if os.path.exists(folder) else "НЕТ", folder))
+    log("=" * 50)
+    log("ОФИСНЫЙ ПОИСКОВИК v%s | порт %s | bind %s" % (VERSION, PORT, BIND_HOST))
+    log("Каталог: %s" % BASE_DIR)
+    if not use_tray:
+        print("")
+        print("=" * 60)
+        print("ОФИСНЫЙ ПОИСКОВИК v%s  |  Windows 7+  |  офлайн" % VERSION)
+        print("=" * 60)
+        print("  Каталог:", BASE_DIR)
+        print("  Порт:", PORT, "| bind:", BIND_HOST)
+        print("  Python:", sys.version.split()[0], "| SQLite:", sqlite3.sqlite_version)
+        if sys.version_info >= (3, 9):
+            print("  ВНИМАНИЕ: для Win7 собирайте EXE на Python 3.8.10")
+        print("=" * 60)
+        print("\nПапки:")
+        for i, folder in enumerate(FOLDERS_TO_INDEX, 1):
+            print("  %s. [%s] %s" % (i, "OK" if os.path.exists(folder) else "НЕТ", folder))
 
     if args.reindex_full:
         update_index(full_rebuild=True)
@@ -2331,24 +2693,49 @@ def main(argv=None):
         else:
             refresh_suggest_cache(conn)
             n = conn.execute('SELECT COUNT(*) FROM files_fts').fetchone()[0]
-            print("\nВ индексе файлов:", n)
+            log("В индексе файлов: %s" % n)
+            if not use_tray:
+                print("\nВ индексе файлов:", n)
         conn.close()
 
     if need_index:
-        print("\nПервичная / миграционная индексация...")
+        log("Первичная / миграционная индексация...")
+        if not use_tray:
+            print("\nПервичная / миграционная индексация...")
         update_index(full_rebuild=True)
 
     if schedule:
         threading.Thread(target=background_scheduler, daemon=True).start()
+
+    def run_flask():
+        # use_reloader=False обязательно для EXE
+        app.run(host=BIND_HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
+
+    if use_tray:
+        log("Режим трея. Поиск: %s" % search_url())
+        flask_thread = threading.Thread(target=run_flask, name='flask', daemon=True)
+        flask_thread.start()
+        wait_port_ready()
+        tray = TrayController()
+        tray.start()
+        # При ручном запуске открыть браузер; при автозагрузке (--background) — нет
+        if not args.background:
+            open_search_in_browser()
+        try:
+            while flask_thread.is_alive() and not tray._stop.is_set():
+                time.sleep(0.4)
+        except KeyboardInterrupt:
+            pass
+        tray.stop()
+        log("Выход")
+        os._exit(0)
 
     print("\n" + "-" * 60)
     print("Откройте в браузере: http://127.0.0.1:%s" % PORT)
     print("Chrome или Firefox. IE не поддерживается.")
     print("Настройки и автозапуск — кнопка в интерфейсе.")
     print("-" * 60 + "\n")
-
-    # use_reloader=False обязательно для EXE
-    app.run(host=BIND_HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
+    run_flask()
     return 0
 
 

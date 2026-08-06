@@ -4,6 +4,7 @@ cd /d "%~dp0"
 
 echo ============================================
 echo  Сборка OfficeSearch.exe (Win7+ / Python 3.8)
+echo  Без окна консоли — иконка в трее
 echo ============================================
 
 python -c "import sys; print(sys.version); raise SystemExit(0 if sys.version_info[:2]==(3,8) else 1)"
@@ -20,8 +21,10 @@ if exist build rd /s /q build
 if exist dist\OfficeSearch.exe del /f /q dist\OfficeSearch.exe
 
 python -m PyInstaller ^
-  --noconfirm --clean --onefile --console ^
+  --noconfirm --clean --onefile --noconsole ^
   --name OfficeSearch ^
+  --icon icon.ico ^
+  --add-data "icon.ico;." ^
   --paths . ^
   --hidden-import=docx ^
   --hidden-import=docx.oxml ^
@@ -34,6 +37,7 @@ python -m PyInstaller ^
   --hidden-import=lxml ^
   --hidden-import=xlrd ^
   --hidden-import=olefile ^
+  --hidden-import=winreg ^
   --collect-submodules=docx ^
   --collect-submodules=openpyxl ^
   --collect-submodules=PyPDF2 ^
@@ -53,6 +57,7 @@ echo.
 echo Готово:
 echo   dist\OfficeSearch.exe
 echo   OfficeSearch.exe  (копия в корне проекта)
-echo Скопируйте EXE + README.txt на любой ПК с Windows 7 x64 (без интернета).
+echo Скопируйте EXE + README.txt на любой ПК с Windows 7 x64.
+echo Запуск без чёрного окна — иконка в трее рядом с часами.
 echo.
 pause

@@ -25,9 +25,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build one-file EXE
+      - name: Build one-file EXE (no console, tray)
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --console --name OfficeSearch --paths . --hidden-import=docx --hidden-import=openpyxl --hidden-import=PyPDF2 --hidden-import=schedule --hidden-import=flask --hidden-import=xlrd --hidden-import=olefile --collect-submodules=docx --collect-submodules=openpyxl --collect-submodules=xlrd office_search_server.py
+          python -m PyInstaller --noconfirm --clean --onefile --noconsole --name OfficeSearch --icon icon.ico --add-data "icon.ico;." --paths . --hidden-import=docx --hidden-import=openpyxl --hidden-import=PyPDF2 --hidden-import=schedule --hidden-import=flask --hidden-import=xlrd --hidden-import=olefile --hidden-import=winreg --collect-submodules=docx --collect-submodules=openpyxl --collect-submodules=xlrd office_search_server.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -41,17 +41,18 @@ jobs:
         with:
           files: dist/OfficeSearch.exe
           body: |
-            ## Офисный поисковик v4.3
+            ## Офисный поисковик v4.4
 
             Скачайте **OfficeSearch.exe**, скопируйте на ПК (Windows 7+ x64), запустите.
+
+            - **Без чёрного окна** — иконка в системном трее (возле часов)
+            - ЛКМ по трею — открыть поиск в браузере
+            - ПКМ — меню: открыть поиск / журнал / выход
+            - **Автозагрузка**: Настройки → «Включить автозапуск» (старт в трее при входе в Windows)
+
             Браузер: http://127.0.0.1:7777
 
-            - Без кавычек: все слова (порядок не важен); в кавычках — точная фраза
-            - Сортировка по дате / размеру / имени
-            - Автодополнение ↑↓ / мышь как в веб-поиске
-            - PDF OCR до 350 стр. / 150 МБ
-
-            После обновления: Настройки → **Полная переиндексация** (новая схема индекса)
+            После первого запуска: Настройки → папки → Полная переиндексация
           draft: false
           generate_release_notes: true
         env:
