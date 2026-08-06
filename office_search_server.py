@@ -1786,11 +1786,10 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
       Следите за консолью / <kbd>office_search.log</kbd></p>
     </div>
     <div class="help-card">
-      <h3>Где база</h3>
-      <p>Рядом с программой:<br>
-      <kbd>file_index.db</kbd> — индекс<br>
-      <kbd>config.json</kbd> — настройки<br>
-      Большие OCR-PDF до 150 МБ / 350 стр.</p>
+      <h3>Трей и автозапуск</h3>
+      <p>Программа работает в трее (возле часов), без чёрного окна.<br>
+      ЛКМ по иконке — открыть поиск.<br>
+      Автозапуск: Настройки → «Включить автозапуск».</p>
     </div>
   </div>
 
