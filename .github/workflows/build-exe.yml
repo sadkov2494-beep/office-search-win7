@@ -25,9 +25,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build one-file EXE (no console, tray)
+      - name: Build one-file EXE (native GUI, no console)
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --noconsole --name OfficeSearch --icon icon.ico --add-data "icon.ico;." --paths . --hidden-import=docx --hidden-import=openpyxl --hidden-import=PyPDF2 --hidden-import=schedule --hidden-import=flask --hidden-import=xlrd --hidden-import=olefile --hidden-import=winreg --collect-submodules=docx --collect-submodules=openpyxl --collect-submodules=xlrd office_search_server.py
+          python -m PyInstaller --noconfirm --clean --onefile --noconsole --name OfficeSearch --icon icon.ico --add-data "icon.ico;." --paths . --hidden-import=office_search_gui --hidden-import=tkinter --hidden-import=tkinter.ttk --hidden-import=tkinter.filedialog --hidden-import=tkinter.messagebox --hidden-import=docx --hidden-import=openpyxl --hidden-import=PyPDF2 --hidden-import=schedule --hidden-import=flask --hidden-import=xlrd --hidden-import=olefile --hidden-import=winreg --collect-submodules=docx --collect-submodules=openpyxl --collect-submodules=xlrd office_search_server.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -41,18 +41,16 @@ jobs:
         with:
           files: dist/OfficeSearch.exe
           body: |
-            ## Офисный поисковик v4.4
+            ## Офисный поисковик v5.0 — нативное окно
 
-            Скачайте **OfficeSearch.exe**, скопируйте на ПК (Windows 7+ x64), запустите.
+            Скачайте **OfficeSearch.exe** (Windows 7+ x64).
 
-            - **Без чёрного окна** — иконка в системном трее (возле часов)
-            - ЛКМ по трею — открыть поиск в браузере
-            - ПКМ — меню: открыть поиск / журнал / выход
-            - **Автозагрузка**: Настройки → «Включить автозапуск» (старт в трее при входе в Windows)
+            - Полноценное окно приложения **без браузера**
+            - Иконка в трее, автозагрузка
+            - **Существующий `file_index.db` подходит** — положите EXE в ту же папку, заново сканировать не нужно
 
-            Браузер: http://127.0.0.1:7777
-
-            После первого запуска: Настройки → папки → Полная переиндексация
+            Управление: поиск, сортировка, настройки, автодополнение (↑↓).
+            Закрытие окна — свернуть в трей. Выход — ПКМ по иконке трея.
           draft: false
           generate_release_notes: true
         env:

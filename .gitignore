@@ -9,6 +9,7 @@ config.json
 file_index.db
 file_index.db-*
 office_search.log
+.office_search_show
 *.log
 
 # Build artifacts

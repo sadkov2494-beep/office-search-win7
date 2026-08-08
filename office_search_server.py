@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Офисный поисковик v4.4
-Один EXE для Windows 7+ (сборка: Python 3.8 + PyInstaller 5.13).
-Офлайн. Браузер: Chrome / Firefox (не IE).
-Запуск без окна консоли — иконка в системном трее.
+Офисный поисковик v5.0
+Настольное приложение для Windows 7+ (Python 3.8 + PyInstaller).
+Окно tkinter, без браузера. База file_index.db совместима с v4.3+.
 
 Запуск:
-  OfficeSearch.exe                 — трей + открыть поиск
-  OfficeSearch.exe --background    — трей без браузера (автозагрузка)
+  OfficeSearch.exe                 — окно + трей
+  OfficeSearch.exe --background    — только трей (автозагрузка)
+  OfficeSearch.exe --web           — старый режим Flask (браузер)
   OfficeSearch.exe --install-autostart
   OfficeSearch.exe --uninstall-autostart
   OfficeSearch.exe --reindex
@@ -51,10 +51,11 @@ else:
 DB_PATH = os.path.join(BASE_DIR, "file_index.db")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 LOG_PATH = os.path.join(BASE_DIR, "office_search.log")
+SHOW_SIGNAL = os.path.join(BASE_DIR, ".office_search_show")
 TASK_NAME = "OfficeSearchAutoStart"
 AUTOSTART_REG_NAME = "OfficeSearch"
 MUTEX_NAME = "Local\\OfficeSearchSingleton"
-VERSION = "4.4.0"
+VERSION = "5.0.0"
 
 # Популярные форматы для полнотекстового поиска
 INDEXED_EXTS = {
@@ -1185,8 +1186,27 @@ def open_search_in_browser():
         log("Не удалось открыть браузер: %s" % e)
 
 
+def request_show_window():
+    """Сигнал уже запущенному экземпляру: показать окно."""
+    try:
+        with open(SHOW_SIGNAL, 'w', encoding='utf-8') as f:
+            f.write(str(time.time()))
+    except Exception as e:
+        log("show signal: %s" % e)
+
+
+def consume_show_signal():
+    if not os.path.exists(SHOW_SIGNAL):
+        return False
+    try:
+        os.remove(SHOW_SIGNAL)
+        return True
+    except Exception:
+        return False
+
+
 def acquire_single_instance():
-    """Один экземпляр. False — уже запущен (открыть браузер у существующего)."""
+    """Один экземпляр. False — уже запущен."""
     if sys.platform != 'win32':
         return True, None
     try:
@@ -1248,10 +1268,12 @@ def _load_tray_icon(user32, shell32):
 class TrayController(object):
     """Иконка в системном трее + меню (Win7+)."""
 
-    def __init__(self):
+    def __init__(self, on_open=None, on_exit=None):
         self._stop = threading.Event()
         self._thread = None
         self._hwnd = None
+        self.on_open = on_open or request_show_window
+        self.on_exit = on_exit
 
     def start(self):
         if sys.platform != 'win32':
@@ -1332,19 +1354,33 @@ class TrayController(object):
             user32.DestroyMenu(menu)
             user32.PostMessageW(hwnd, 0, 0, 0)
             if cmd == ID_OPEN:
-                open_search_in_browser()
+                try:
+                    self.on_open()
+                except Exception:
+                    pass
             elif cmd == ID_LOG:
                 try:
                     os.startfile(LOG_PATH)
                 except Exception:
-                    open_search_in_browser()
+                    try:
+                        self.on_open()
+                    except Exception:
+                        pass
             elif cmd == ID_EXIT:
+                if self.on_exit:
+                    try:
+                        self.on_exit()
+                    except Exception:
+                        pass
                 user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
 
         def wnd_proc(hwnd, msg, wparam, lparam):
             if msg == WM_TRAY:
                 if lparam in (WM_LBUTTONUP, 0x0203):  # click / dblclick
-                    open_search_in_browser()
+                    try:
+                        self.on_open()
+                    except Exception:
+                        pass
                 elif lparam == WM_RBUTTONUP:
                     show_menu(hwnd)
                 return 0
@@ -1734,7 +1770,7 @@ body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:v
   <div class="topbar">
     <div class="brand">
       <h1>Офисный поисковик</h1>
-      <span class="tag">v4.4.0 · трей · Windows 7+</span>
+      <span class="tag">v5.0.0 · окно / web · Windows 7+</span>
     </div>
     <div class="top-actions">
       <button type="button" onclick="openHelp()">Справка</button>
@@ -2371,65 +2407,80 @@ def api_autostart_off():
     return jsonify({'ok': ok, 'message': 'Автозапуск отключён' if ok else msg})
 
 
-@app.route('/suggest')
-def suggest():
-    raw = request.args.get('q', '').strip()
-    parsed = parse_search_query(raw)
-    text = parsed['text'] or raw
+
+def strip_snippet_html(snippet):
+    """Убрать теги <b> из snippet для нативного UI."""
+    if not snippet:
+        return ''
+    s = snippet.replace('<b>', '').replace('</b>', '')
+    s = s.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+    return s
+
+
+def get_suggestions_list(raw_query, limit=12):
+    parsed = parse_search_query(raw_query)
+    text = parsed['text'] or raw_query
     if not text:
-        return jsonify({'suggestions': []})
+        return []
     word = text.split()[-1].lower()
     word = re.sub(r'["\(\)\+\-\:\^\*]', '', word)
     if len(word) < 2:
-        return jsonify({'suggestions': []})
-
+        return []
     with _suggest_lock:
         words = list(_suggest_words)
-
     out = []
     for w in words:
         if w.startswith(word) and w != word:
             out.append(w)
-        if len(out) >= 12:
+        if len(out) >= limit:
             break
-    if len(out) < 12:
+    if len(out) < limit:
         for w in words:
             if word in w and w not in out and w != word:
                 out.append(w)
-            if len(out) >= 12:
+            if len(out) >= limit:
                 break
-    return jsonify({'suggestions': out})
+    return out
 
 
-@app.route('/search')
-def search():
+def run_search(raw_query, sort_key='rank'):
+    """
+    Поиск по текущей file_index.db (схема v4.3+).
+    Возвращает dict: results, total, time, error, filters, sort.
+    """
     start = time.time()
-    raw_query = request.args.get('q', '').strip()
-    sort_key = request.args.get('sort', 'rank').strip()
+    raw_query = (raw_query or '').strip()
+    sort_key = (sort_key or 'rank').strip()
     parsed = parse_search_query(raw_query)
     fts_match = build_fts_match(parsed['text'], parsed.get('author'))
     has_filter = bool(
         parsed['mtime_range'] or parsed['ctime_range'] or parsed['ext'] or parsed.get('author')
     )
-
+    empty = {
+        'results': [], 'total': 0, 'time': 0, 'sort': sort_key,
+        'filters': {
+            'ext': parsed['ext'],
+            'author': parsed.get('author'),
+            'mtime': bool(parsed['mtime_range']),
+            'ctime': bool(parsed['ctime_range']),
+        },
+        'error': None,
+    }
     if not fts_match and not has_filter:
-        return jsonify({'results': [], 'total': 0, 'time': 0})
+        empty['time'] = round(time.time() - start, 3)
+        return empty
+
+    if not os.path.exists(DB_PATH):
+        empty['error'] = 'База не найдена. Откройте Настройки и обновите индекс'
+        return empty
 
     try:
-        if not os.path.exists(DB_PATH):
-            return jsonify({
-                'results': [], 'total': 0, 'time': 0,
-                'error': 'База не найдена. Откройте Настройки → Обновить индекс'
-            })
-
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         if not schema_ok(cursor):
             conn.close()
-            return jsonify({
-                'results': [], 'total': 0, 'time': 0,
-                'error': 'Нужна полная переиндексация (Настройки) — обновилась схема'
-            })
+            empty['error'] = 'Схема индекса устарела — нужна полная переиндексация'
+            return empty
 
         order_by = sort_sql_clause(sort_key)
 
@@ -2446,15 +2497,12 @@ def search():
                 where.append('CAST(ctime AS REAL) >= ? AND CAST(ctime AS REAL) < ?')
                 params.extend(parsed['ctime_range'])
             order = order_by if order_by != 'rank' else 'rank'
-            sql = '''
-                SELECT path, filename,
-                       snippet(files_fts, 2, '<b>', '</b>', '...', 40) as snippet,
-                       mtime, ctime, ext, author, size
-                FROM files_fts
-                WHERE %s
-                ORDER BY %s
-                LIMIT 100
-            ''' % (' AND '.join(where), order)
+            sql = (
+                "SELECT path, filename, "
+                "snippet(files_fts, 2, '<b>', '</b>', '...', 40) as snippet, "
+                "mtime, ctime, ext, author, size "
+                "FROM files_fts WHERE %s ORDER BY %s LIMIT 100"
+            ) % (' AND '.join(where), order)
             cursor.execute(sql, params)
             return cursor.fetchall()
 
@@ -2468,10 +2516,10 @@ def search():
                 log("FTS fallback simple: %s" % simple)
                 rows = run_match(simple)
         else:
-            sql = '''
-                SELECT path, filename, '' as snippet, mtime, ctime, ext, author, size
-                FROM files_fts WHERE 1=1
-            '''
+            sql = (
+                "SELECT path, filename, '' as snippet, mtime, ctime, ext, author, size "
+                "FROM files_fts WHERE 1=1"
+            )
             params = []
             if parsed['ext']:
                 sql += ' AND ext = ?'
@@ -2504,45 +2552,112 @@ def search():
                 'size_bytes': float(row[7] or 0),
             })
         conn.close()
-        return jsonify({
+        return {
             'results': results,
             'total': len(results),
             'time': round(time.time() - start, 3),
             'sort': sort_key,
-            'filters': {
-                'ext': parsed['ext'],
-                'author': parsed.get('author'),
-                'mtime': bool(parsed['mtime_range']),
-                'ctime': bool(parsed['ctime_range']),
-            }
-        })
+            'filters': empty['filters'],
+            'error': None,
+        }
     except Exception as e:
         traceback.print_exc()
-        return jsonify({'results': [], 'total': 0, 'time': 0, 'error': str(e)})
+        empty['error'] = str(e)
+        empty['time'] = round(time.time() - start, 3)
+        return empty
+
+
+def get_app_status():
+    info = {
+        'version': VERSION,
+        'port': PORT,
+        'bind': BIND_HOST,
+        'db_exists': os.path.exists(DB_PATH),
+        'folders': list(FOLDERS_TO_INDEX),
+        'index_time': INDEX_TIME,
+        'autostart': autostart_status(),
+        'index': dict(INDEX_STATE),
+        'files_count': 0,
+        'db_size_mb': 0,
+        'schema_ok': False,
+        'max_pdf_mb': MAX_PDF_MB_CFG,
+        'max_pdf_pages': MAX_PDF_PAGES_CFG,
+    }
+    if os.path.exists(DB_PATH):
+        info['db_size_mb'] = round(os.path.getsize(DB_PATH) / (1024 * 1024), 1)
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            info['files_count'] = conn.execute('SELECT COUNT(*) FROM files_fts').fetchone()[0]
+            info['schema_ok'] = schema_ok(conn.cursor())
+            conn.close()
+        except Exception:
+            info['schema_ok'] = False
+    return info
+
+
+def reveal_in_explorer(path):
+    path = (path or '').strip()
+    if not path or not os.path.isfile(path):
+        return False, 'Файл не найден'
+    try:
+        if sys.platform == 'win32':
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        else:
+            subprocess.Popen(['xdg-open', os.path.dirname(path)])
+        return True, 'OK'
+    except Exception as e:
+        return False, str(e)
+
+
+def open_file_path(path):
+    path = (path or '').strip()
+    if not path or not os.path.isfile(path):
+        return False, 'Файл не найден'
+    try:
+        if sys.platform == 'win32':
+            os.startfile(path)
+        else:
+            subprocess.Popen(['xdg-open', path])
+        return True, 'OK'
+    except Exception as e:
+        return False, str(e)
+
+
+def start_reindex_async(full=False):
+    def job():
+        update_index(full_rebuild=full)
+    threading.Thread(target=job, daemon=True).start()
+    return True
+
+
+@app.route('/suggest')
+def suggest():
+    raw = request.args.get('q', '').strip()
+    return jsonify({'suggestions': get_suggestions_list(raw)})
+
+
+@app.route('/search')
+def search():
+    raw_query = request.args.get('q', '').strip()
+    sort_key = request.args.get('sort', 'rank').strip()
+    data = run_search(raw_query, sort_key)
+    out = {
+        'results': data['results'],
+        'total': data['total'],
+        'time': data['time'],
+        'sort': data.get('sort', sort_key),
+        'filters': data.get('filters') or {},
+    }
+    if data.get('error'):
+        out['error'] = data['error']
+    return jsonify(out)
 
 
 @app.route('/open')
 def open_in_explorer():
     path = request.args.get('path', '').strip()
-    if not path or not os.path.isfile(path):
-        return jsonify({'ok': False, 'error': 'Файл не найден'})
-    try:
-        if not os.path.exists(DB_PATH):
-            return jsonify({'ok': False, 'error': 'Индекс не найден'})
-        conn = sqlite3.connect(DB_PATH)
-        row = conn.execute(
-            'SELECT path FROM files_fts WHERE path = ? LIMIT 1', (path,)
-        ).fetchone()
-        conn.close()
-        if not row:
-            return jsonify({'ok': False, 'error': 'Файл не в индексе'})
-        if sys.platform == 'win32':
-            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
-        else:
-            subprocess.Popen(['xdg-open', os.path.dirname(path)])
-        return jsonify({'ok': True})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e)})
+    ok, msg = reveal_in_explorer(path)
+    return jsonify({'ok': ok, 'error': None if ok else msg})
 
 
 @app.route('/reindex')
@@ -2550,11 +2665,7 @@ def reindex_route():
     if not check_reindex_access():
         return jsonify({'ok': False, 'error': 'Доступ запрещён (нужен token или localhost)'}), 403
     full = request.args.get('full', '0') == '1'
-
-    def job():
-        update_index(full_rebuild=full)
-
-    threading.Thread(target=job, daemon=True).start()
+    start_reindex_async(full=full)
     return jsonify({
         'ok': True,
         'message': 'Индексация запущена' + (' (полная)' if full else ''),
@@ -2612,14 +2723,40 @@ def wait_port_ready(timeout=12.0):
 
 def parse_args(argv):
     p = argparse.ArgumentParser(add_help=True)
-    p.add_argument('--background', action='store_true', help='Трей без открытия браузера (автозагрузка)')
+    p.add_argument('--background', action='store_true', help='Только трей (автозагрузка, без окна)')
+    p.add_argument('--web', action='store_true', help='Старый режим: Flask + браузер')
     p.add_argument('--install-autostart', action='store_true')
     p.add_argument('--uninstall-autostart', action='store_true')
     p.add_argument('--reindex', action='store_true')
     p.add_argument('--reindex-full', action='store_true')
-    p.add_argument('--no-tray', action='store_true', help='Без трея (консольный режим)')
+    p.add_argument('--no-tray', action='store_true', help='Без трея')
     p.add_argument('--port', type=int, default=None)
     return p.parse_args(argv)
+
+
+def prepare_index_if_needed(quiet=False):
+    """Подключить существующую БД или создать при отсутствии. Схема v4.3+ без пересборки."""
+    need_index = False
+    if not os.path.exists(DB_PATH):
+        need_index = True
+    else:
+        conn = sqlite3.connect(DB_PATH)
+        if not schema_ok(conn.cursor()):
+            need_index = True
+            log("Схема индекса не подходит — нужна полная переиндексация")
+        else:
+            refresh_suggest_cache(conn)
+            n = conn.execute('SELECT COUNT(*) FROM files_fts').fetchone()[0]
+            log("В индексе файлов: %s (существующая база)" % n)
+            if not quiet:
+                print("\nВ индексе файлов:", n)
+        conn.close()
+
+    if need_index:
+        log("Первичная / миграционная индексация...")
+        if not quiet:
+            print("\nПервичная / миграционная индексация...")
+        update_index(full_rebuild=True)
 
 
 def main(argv=None):
@@ -2628,7 +2765,6 @@ def main(argv=None):
         argv = sys.argv[1:]
     args = parse_args(argv)
 
-    # EXE без консоли / автозагрузка — тихо
     use_tray = False
     if IS_FROZEN and not args.no_tray and sys.platform == 'win32':
         use_tray = True
@@ -2650,30 +2786,28 @@ def main(argv=None):
         print("OK" if ok else "FAIL", msg)
         return 0 if ok else 1
 
-    # Второй запуск EXE → просто открыть поиск в браузере
+    # Второй запуск — показать уже открытое окно
     primary, _mutex = acquire_single_instance()
     if not primary:
-        log("Уже запущен — открываю браузер")
-        open_search_in_browser()
+        log("Уже запущен — сигнал показать окно")
+        request_show_window()
+        # Для --web дополнительно открыть браузер
+        if args.web:
+            open_search_in_browser()
         return 0
 
+    quiet = bool(IS_FROZEN or args.background or use_tray)
     log("=" * 50)
-    log("ОФИСНЫЙ ПОИСКОВИК v%s | порт %s | bind %s" % (VERSION, PORT, BIND_HOST))
-    log("Каталог: %s" % BASE_DIR)
-    if not use_tray:
+    log("ОФИСНЫЙ ПОИСКОВИК v%s | GUI | каталог %s" % (VERSION, BASE_DIR))
+    if not quiet or args.web:
         print("")
         print("=" * 60)
         print("ОФИСНЫЙ ПОИСКОВИК v%s  |  Windows 7+  |  офлайн" % VERSION)
         print("=" * 60)
         print("  Каталог:", BASE_DIR)
-        print("  Порт:", PORT, "| bind:", BIND_HOST)
+        print("  Режим:", "web" if args.web else "окно (без браузера)")
         print("  Python:", sys.version.split()[0], "| SQLite:", sqlite3.sqlite_version)
-        if sys.version_info >= (3, 9):
-            print("  ВНИМАНИЕ: для Win7 собирайте EXE на Python 3.8.10")
         print("=" * 60)
-        print("\nПапки:")
-        for i, folder in enumerate(FOLDERS_TO_INDEX, 1):
-            print("  %s. [%s] %s" % (i, "OK" if os.path.exists(folder) else "НЕТ", folder))
 
     if args.reindex_full:
         update_index(full_rebuild=True)
@@ -2682,60 +2816,73 @@ def main(argv=None):
         update_index(full_rebuild=False)
         return 0
 
-    need_index = False
-    if not os.path.exists(DB_PATH):
-        need_index = True
-    else:
-        conn = sqlite3.connect(DB_PATH)
-        if not schema_ok(conn.cursor()):
-            need_index = True
-        else:
-            refresh_suggest_cache(conn)
-            n = conn.execute('SELECT COUNT(*) FROM files_fts').fetchone()[0]
-            log("В индексе файлов: %s" % n)
-            if not use_tray:
-                print("\nВ индексе файлов:", n)
-        conn.close()
-
-    if need_index:
-        log("Первичная / миграционная индексация...")
-        if not use_tray:
-            print("\nПервичная / миграционная индексация...")
-        update_index(full_rebuild=True)
+    prepare_index_if_needed(quiet=quiet)
 
     if schedule:
         threading.Thread(target=background_scheduler, daemon=True).start()
 
-    def run_flask():
-        # use_reloader=False обязательно для EXE
-        app.run(host=BIND_HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
+    # ---- Режим Flask/браузер (по желанию) ----
+    if args.web:
+        def run_flask():
+            app.run(host=BIND_HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
 
-    if use_tray:
-        log("Режим трея. Поиск: %s" % search_url())
-        flask_thread = threading.Thread(target=run_flask, name='flask', daemon=True)
-        flask_thread.start()
-        wait_port_ready()
-        tray = TrayController()
-        tray.start()
-        # При ручном запуске открыть браузер; при автозагрузке (--background) — нет
-        if not args.background:
-            open_search_in_browser()
-        try:
-            while flask_thread.is_alive() and not tray._stop.is_set():
-                time.sleep(0.4)
-        except KeyboardInterrupt:
-            pass
-        tray.stop()
-        log("Выход")
-        os._exit(0)
+        if use_tray:
+            flask_thread = threading.Thread(target=run_flask, name='flask', daemon=True)
+            flask_thread.start()
+            wait_port_ready()
+            tray = TrayController(
+                on_open=open_search_in_browser,
+                on_exit=lambda: os._exit(0),
+            )
+            tray.start()
+            if not args.background:
+                open_search_in_browser()
+            try:
+                while flask_thread.is_alive() and not tray._stop.is_set():
+                    time.sleep(0.4)
+            except KeyboardInterrupt:
+                pass
+            tray.stop()
+            os._exit(0)
 
-    print("\n" + "-" * 60)
-    print("Откройте в браузере: http://127.0.0.1:%s" % PORT)
-    print("Chrome или Firefox. IE не поддерживается.")
-    print("Настройки и автозапуск — кнопка в интерфейсе.")
-    print("-" * 60 + "\n")
-    run_flask()
-    return 0
+        print("\nОткройте в браузере: http://127.0.0.1:%s" % PORT)
+        run_flask()
+        return 0
+
+    # ---- Основной режим: нативное окно ----
+    # Чтобы GUI не импортировал модуль повторно (PyInstaller entry = __main__)
+    sys.modules['office_search_server'] = sys.modules[__name__]
+    try:
+        import office_search_gui
+    except Exception as e:
+        log("GUI недоступен (%s), fallback --web" % e)
+        print("Не удалось запустить окно:", e)
+        print("Запуск в режиме браузера...")
+        args.web = True
+        def run_flask():
+            app.run(host=BIND_HOST, port=PORT, debug=False, threaded=True, use_reloader=False)
+        if use_tray:
+            flask_thread = threading.Thread(target=run_flask, name='flask', daemon=True)
+            flask_thread.start()
+            wait_port_ready()
+            tray = TrayController(on_open=open_search_in_browser, on_exit=lambda: os._exit(0))
+            tray.start()
+            if not args.background:
+                open_search_in_browser()
+            try:
+                while flask_thread.is_alive() and not tray._stop.is_set():
+                    time.sleep(0.4)
+            except KeyboardInterrupt:
+                pass
+            tray.stop()
+            os._exit(0)
+        run_flask()
+        return 0
+
+    return office_search_gui.run_gui(
+        start_hidden=bool(args.background),
+        use_tray=use_tray,
+    )
 
 
 if __name__ == '__main__':
